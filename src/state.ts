@@ -104,19 +104,25 @@ export interface PatternDef {
   trails: boolean; // spark trails on stars
   splits: boolean; // crossette: stars split into 4
   breaks: number; // multibreak: sequential inner bursts
+  // look-dev per the shell visual-effects grammar (research/day24-fireworks.md):
+  // peonies are many small tailless stars; chrysanthemum/willow/kamuro burn
+  // long with trails; palms are few big comets
+  life?: number; // star burn-time multiplier
+  size?: number; // star size multiplier
+  tail?: number; // trail density (0 = tailless peony, 1 = chrysanthemum, >1 = kamuro glitter)
 }
 
 export const PATTERNS: Record<PatternId, PatternDef> = {
-  peony: { id: 'peony', label: 'Peony', zones: 1, stars: 48, trails: false, splits: false, breaks: 1 },
-  ring: { id: 'ring', label: 'Ring', zones: 1, stars: 32, trails: false, splits: false, breaks: 1 },
-  smiley: { id: 'smiley', label: 'Smiley', zones: 2, stars: 40, trails: false, splits: false, breaks: 1 },
-  heart: { id: 'heart', label: 'Heart', zones: 1, stars: 40, trails: false, splits: false, breaks: 1 },
-  star: { id: 'star', label: 'Star', zones: 2, stars: 36, trails: false, splits: false, breaks: 1 },
-  double: { id: 'double', label: 'Double ring', zones: 2, stars: 44, trails: false, splits: false, breaks: 1 },
-  palm: { id: 'palm', label: 'Palm', zones: 1, stars: 12, trails: true, splits: false, breaks: 1 },
-  crossette: { id: 'crossette', label: 'Crossette', zones: 1, stars: 16, trails: false, splits: true, breaks: 1 },
-  brocade: { id: 'brocade', label: 'Brocade crown', zones: 1, stars: 56, trails: true, splits: false, breaks: 1 },
-  multibreak: { id: 'multibreak', label: 'Multibreak', zones: 2, stars: 32, trails: false, splits: false, breaks: 3 },
+  peony: { id: 'peony', label: 'Peony', zones: 1, stars: 48, trails: false, splits: false, breaks: 1, life: 1.0, size: 0.75 },
+  ring: { id: 'ring', label: 'Ring', zones: 1, stars: 32, trails: false, splits: false, breaks: 1, life: 1.1, size: 0.9 },
+  smiley: { id: 'smiley', label: 'Smiley', zones: 2, stars: 40, trails: false, splits: false, breaks: 1, life: 1.1, size: 0.9 },
+  heart: { id: 'heart', label: 'Heart', zones: 1, stars: 40, trails: false, splits: false, breaks: 1, life: 1.1, size: 0.9 },
+  star: { id: 'star', label: 'Star', zones: 2, stars: 36, trails: false, splits: false, breaks: 1, life: 1.1, size: 0.95 },
+  double: { id: 'double', label: 'Double ring', zones: 2, stars: 44, trails: false, splits: false, breaks: 1, life: 1.2, size: 0.85 },
+  palm: { id: 'palm', label: 'Palm', zones: 1, stars: 12, trails: true, splits: false, breaks: 1, life: 1.7, size: 2.1, tail: 1 },
+  crossette: { id: 'crossette', label: 'Crossette', zones: 1, stars: 16, trails: false, splits: true, breaks: 1, life: 1.0, size: 1.5 },
+  brocade: { id: 'brocade', label: 'Brocade crown', zones: 1, stars: 56, trails: true, splits: false, breaks: 1, life: 2.7, size: 0.7, tail: 1.25 },
+  multibreak: { id: 'multibreak', label: 'Multibreak', zones: 2, stars: 32, trails: false, splits: false, breaks: 3, life: 1.0, size: 0.9 },
 };
 
 /** Star-zone colors offered by the metal jars (color producer per Compound Interest chart). */

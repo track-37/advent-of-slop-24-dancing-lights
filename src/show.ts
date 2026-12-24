@@ -33,12 +33,16 @@ interface Pool {
   r: Float32Array;
   g: Float32Array;
   b: Float32Array;
+  wr: Float32Array; // white-hot birth colour: the star cools to r,g,b
+  wg: Float32Array;
+  wb: Float32Array;
   drag: Float32Array;
   grav: Float32Array;
   flick: Float32Array;
   split: Float32Array; // >0: split into a cross at this age fraction
   trail: Float32Array; // >0: emit trail sparks
   soft: Float32Array; // >0: alpha fades from birth (smoke), not only at the end
+  dl: Float32Array; // seconds to stay invisible (smoke appears after the flash)
   cr: Float32Array;
   cg: Float32Array;
   cb: Float32Array;
@@ -55,7 +59,7 @@ function makePool(cap: number, additive: boolean): Pool {
   const p: Pool = {
     cap,
     x: f(), y: f(), z: f(), vx: f(), vy: f(), vz: f(), life: f(), max: f(), size: f(), grow: f(),
-    r: f(), g: f(), b: f(), drag: f(), grav: f(), flick: f(), split: f(), trail: f(), soft: f(),
+    r: f(), g: f(), b: f(), wr: f(), wg: f(), wb: f(), drag: f(), grav: f(), flick: f(), split: f(), trail: f(), soft: f(), dl: f(),
     cr: f(), cg: f(), cb: f(), cursor: 0,
     points: null as unknown as THREE.Points,
     aPos: null as unknown as THREE.BufferAttribute,
@@ -91,6 +95,8 @@ function makePool(cap: number, additive: boolean): Pool {
         float m = smoothstep(0.5, 0.06, length(d));
         if (m * vA < 0.01) discard;
         gl_FragColor = vec4(vC, m * vA);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }`,
     transparent: true,
     depthWrite: false,
@@ -104,7 +110,7 @@ function makePool(cap: number, additive: boolean): Pool {
 function spawn(p: Pool, o: {
   x: number; y: number; z: number; vx: number; vy: number; vz: number;
   life: number; size: number; color: THREE.Color; drag?: number; grav?: number;
-  grow?: number; flick?: number; split?: number; trail?: number; soft?: number;
+  grow?: number; flick?: number; split?: number; trail?: number; soft?: number; delay?: number;
 }): void {
   const i = p.cursor;
   p.cursor = (p.cursor + 1) % p.cap;
@@ -113,6 +119,11 @@ function spawn(p: Pool, o: {
   p.life[i] = o.life; p.max[i] = o.life;
   p.size[i] = o.size; p.grow[i] = o.grow ?? 0;
   p.r[i] = o.color.r; p.g[i] = o.color.g; p.b[i] = o.color.b;
+  // white-hot birth: a real star starts incandescent and cools into its salt
+  // colour; with HDR intensity the ACES roll-off makes the core read white
+  p.wr[i] = o.color.r + (1 - o.color.r) * 0.35;
+  p.wg[i] = o.color.g + (1 - o.color.g) * 0.35;
+  p.wb[i] = o.color.b + (1 - o.color.b) * 0.35;
   p.cr[i] = o.color.r; p.cg[i] = o.color.g; p.cb[i] = o.color.b;
   p.drag[i] = o.drag ?? 0.985;
   p.grav[i] = o.grav ?? 0;
@@ -120,6 +131,7 @@ function spawn(p: Pool, o: {
   p.split[i] = o.split ?? 0;
   p.trail[i] = o.trail ?? 0;
   p.soft[i] = o.soft ?? 0;
+  p.dl[i] = o.delay ?? 0;
 }
 
 function updatePool(p: Pool, dt: number, time: number): void {
@@ -150,6 +162,7 @@ function updatePool(p: Pool, dt: number, time: number): void {
     const u = Math.max(0, life / Math.max(0.001, mx));
     let a = u < 0.25 ? u / 0.25 : 1;
     if ((p.soft[i] ?? 0) > 0) a *= u; // smoke thins from birth
+    if ((p.dl[i] ?? 0) > age) a = 0; // smoke appears only after the flash has passed
     if ((p.flick[i] ?? 0) > 0) a *= 0.72 + 0.28 * Math.sin(time * 34 + i * 1.7);
     const px = p.x[i] ?? 0;
     const py = p.y[i] ?? 0;
@@ -157,9 +170,19 @@ function updatePool(p: Pool, dt: number, time: number): void {
     pos[i * 3] = px;
     pos[i * 3 + 1] = py;
     pos[i * 3 + 2] = pz;
-    col[i * 3] = p.r[i] ?? 0;
-    col[i * 3 + 1] = p.g[i] ?? 0;
-    col[i * 3 + 2] = p.b[i] ?? 0;
+    if ((p.soft[i] ?? 0) > 0) {
+      // smoke keeps its flat grey: it must never flash white-hot
+      col[i * 3] = p.r[i] ?? 0;
+      col[i * 3 + 1] = p.g[i] ?? 0;
+      col[i * 3 + 2] = p.b[i] ?? 0;
+    } else {
+      // cool from white-hot birth into the salt colour, HDR -> ACES roll-off
+      const f = Math.min(1, age / 0.35);
+      const ir = 1.5 + 1.5 * (1 - f);
+      col[i * 3] = ((p.wr[i] ?? 1) + ((p.r[i] ?? 0) - (p.wr[i] ?? 1)) * f) * ir;
+      col[i * 3 + 1] = ((p.wg[i] ?? 1) + ((p.g[i] ?? 0) - (p.wg[i] ?? 1)) * f) * ir;
+      col[i * 3 + 2] = ((p.wb[i] ?? 1) + ((p.b[i] ?? 0) - (p.wb[i] ?? 1)) * f) * ir;
+    }
     const sz = p.size[i] ?? 0;
     siz[i] = sz;
     alp[i] = a;
@@ -186,6 +209,8 @@ function updatePool(p: Pool, dt: number, time: number): void {
 
 interface Rocket {
   propId: number;
+  shellId: number;
+  k: number; // position in a rack volley
   from: THREE.Vector3;
   t0: number;
   tFuse: number;
@@ -212,6 +237,7 @@ export interface ShowHandle {
   burstTimes(): number[];
   freeze(on: boolean): void;
   alive(): number;
+  shellsLaunched(): number;
 }
 
 export function startShow(
@@ -266,14 +292,14 @@ export function startShow(
       i % 2 === 0
         ? {
             t0, t1,
-            from: new THREE.Vector3(p.x * 0.25 + 5, 1.7, p.z * 0.25 + 8),
-            to: new THREE.Vector3(p.x * 0.25 + 6.5, 2.4, p.z * 0.25 + 9.5),
+            from: new THREE.Vector3(p.x * 0.2 + 8, 2.0, p.z * 0.2 + 12),
+            to: new THREE.Vector3(p.x * 0.2 + 9.5, 2.7, p.z * 0.2 + 13.5),
             look: burstPos,
           }
         : {
             t0, t1,
-            from: new THREE.Vector3(p.x + 9, 12, p.z + 11),
-            to: new THREE.Vector3(p.x + 11, 15, p.z + 13),
+            from: new THREE.Vector3(p.x + 13, 12.5, p.z + 16),
+            to: new THREE.Vector3(p.x + 15.5, 15.5, p.z + 18.5),
             look: burstPos,
           };
     shots.push(shot);
@@ -317,6 +343,7 @@ export function startShow(
   const rockets: Rocket[] = [];
   const launched = new Set<number>();
   const burstCount = new Map<number, number>();
+  let launchedShells = 0;
   let t = 0;
   let frozen = false;
   let cutShot = -1;
@@ -343,28 +370,35 @@ export function startShow(
     layout.forEach((lp, i) => {
       const zone = zoneOf(i, layout.length, pat.zones);
       tmpColor.set(s.zoneColors[zone] ?? '#ff2a1a');
+      // per the shell grammar: peonies are many small tailless stars, palms are
+      // few big comets, brocade/kamuro burn long with heavy trails and weep
+      const lifeK = pat.life ?? 1;
+      const sizeK = pat.size ?? 1;
       spawn(sparks, {
         x, y, z,
         vx: lp[0] * speed, vy: lp[1] * speed, vz: lp[2] * speed,
-        life: 1.3 + Math.random() * 0.7,
-        size: 0.5 + scale * 0.25,
+        life: (1.1 + Math.random() * 0.6) * lifeK,
+        size: (0.26 + scale * 0.13) * sizeK,
         color: tmpColor,
         drag: 0.975,
-        grav: 3.2,
+        grav: lifeK > 2 ? 1.7 : 3.2,
         flick: 1,
-        trail: pat.trails ? 1 : 0,
+        trail: (pat.tail ?? 0) > 0 ? 1 : 0,
         split: pat.splits ? 0.55 : 0,
       });
     });
-    // smoke ring + flash light (clay-less shells leak more of it)
-    const smokePuffs = s.hasClay ? 10 : 18;
+    // burst flash: a white-hot core for a few frames; the point light does the rest
+    spawn(sparks, { x, y, z, vx: 0, vy: 0, vz: 0, life: 0.1, size: 2.4 * scale, color: new THREE.Color(5, 5, 5), drag: 1, grav: 0 });
+    spawn(sparks, { x, y, z, vx: 0, vy: 0, vz: 0, life: 0.16, size: 3.4 * scale, color: tmpColor.clone().multiplyScalar(4), drag: 1, grav: 0 });
+    // smoke: one thin plume, appearing after the flash — not six grey balls
+    const smokePuffs = s.hasClay ? 8 : 12;
     for (let i = 0; i < smokePuffs; i++) {
       const a = (i / smokePuffs) * Math.PI * 2;
       spawn(smoke, {
-        x: x + Math.cos(a) * 0.6, y: y + Math.sin(a) * 0.3, z: z + Math.sin(a) * 0.6,
-        vx: Math.cos(a) * 0.7, vy: 0.5, vz: Math.sin(a) * 0.7,
-        life: 3 + Math.random() * 2, size: 1.3, color: new THREE.Color(0x7d858d),
-        grow: 1.0, drag: 0.96, soft: 1,
+        x: x + Math.cos(a) * 0.4, y: y + Math.sin(a) * 0.2, z: z + Math.sin(a) * 0.4,
+        vx: Math.cos(a) * 0.25, vy: 0.35, vz: Math.sin(a) * 0.25,
+        life: 3 + Math.random() * 1.5, size: 1.5, color: new THREE.Color(0x474d54),
+        grow: 1.1, drag: 0.96, soft: 1, delay: s.hasClay ? 0.9 : 0.5,
       });
     }
     const light = lights.reduce((best, l) => (l.intensity < best.intensity ? l : best), lights[0]!);
@@ -387,33 +421,43 @@ export function startShow(
   }
 
   function launch(p: PropSpec): void {
-    const s = shells.find((sh) => sh.id === p.shellIds[0]);
-    if (!s) return;
-    const alt = showAlt(s);
-    const tFuse = fuseSeconds(s.fuseColor, s.fuseFt);
-    rockets.push({ propId: p.id, from: new THREE.Vector3(p.x, 0.6, p.z), t0: t, tFuse, alt, done: false });
-    sfxWhoosh();
-    // muzzle flash + smoke
-    for (let i = 0; i < 8; i++) {
-      spawn(sparks, {
-        x: p.x, y: 0.7, z: p.z,
-        vx: (Math.random() - 0.5) * 3, vy: 2 + Math.random() * 3, vz: (Math.random() - 0.5) * 3,
-        life: 0.35, size: 0.5, color: new THREE.Color(0xffc46a),
+    // a rack is a volley: every seated tube fires, staggered a breath apart so
+    // the bursts read as separate explosions leaving separate mortars
+    p.shellIds.forEach((sid, k) => {
+      const s = shells.find((sh) => sh.id === sid);
+      if (!s) return;
+      const alt = showAlt(s);
+      const tFuse = fuseSeconds(s.fuseColor, s.fuseFt);
+      const ox = p.kind === 'rack' ? -0.3 + k * 0.3 : 0;
+      const x0 = p.x + ox;
+      rockets.push({
+        propId: p.id,
+        shellId: sid,
+        k,
+        from: new THREE.Vector3(x0, 0.6, p.z),
+        t0: t + k * 0.18,
+        tFuse,
+        alt: s.burstCharge ? alt : 6,
+        done: false,
       });
-    }
-    for (let i = 0; i < 4; i++) {
-      spawn(smoke, {
-        x: p.x, y: 0.5, z: p.z,
-        vx: (Math.random() - 0.5) * 0.8, vy: 0.8, vz: (Math.random() - 0.5) * 0.8,
-        life: 2.5, size: 1.4, color: new THREE.Color(0x8a8f96), grow: 1.2, soft: 1,
-      });
-    }
-    if (!s.burstCharge) {
-      // the foolproof path has consequences: no burst charge -> the shell climbs a
-      // little, then thuds down in a grey puff (rocket update handles the rest)
-      const r = rockets[rockets.length - 1]!;
-      r.alt = 6;
-    }
+      launchedShells += 1;
+      sfxWhoosh();
+      // muzzle flash + smoke
+      for (let i = 0; i < 8; i++) {
+        spawn(sparks, {
+          x: x0, y: 0.7, z: p.z,
+          vx: (Math.random() - 0.5) * 3, vy: 2 + Math.random() * 3, vz: (Math.random() - 0.5) * 3,
+          life: 0.35, size: 0.5, color: new THREE.Color(0xffc46a),
+        });
+      }
+      for (let i = 0; i < 4; i++) {
+        spawn(smoke, {
+          x: x0, y: 0.5, z: p.z,
+          vx: (Math.random() - 0.5) * 0.8, vy: 0.8, vz: (Math.random() - 0.5) * 0.8,
+          life: 2.5, size: 1.4, color: new THREE.Color(0x8a8f96), grow: 1.2, soft: 1,
+        });
+      }
+    });
   }
 
   function update(dt: number): void {
@@ -446,23 +490,25 @@ export function startShow(
       if (u >= 1) {
         r.done = true;
         const p = props.find((q) => q.id === r.propId);
-        const s = p ? shells.find((sh) => sh.id === p.shellIds[0]) : undefined;
+        const s = shells.find((sh) => sh.id === r.shellId);
         if (p && s) {
           if (s.burstCharge) {
             burstCount.set(p.id, (burstCount.get(p.id) ?? 0) + 1);
-            burstAt(p.x, r.alt, p.z, s, 1);
-            // match cut: jump to this burst's shot and hold through the fade
-            const idx = litProps.indexOf(p);
-            if (idx >= 0 && burstShots[idx]) {
-              cutShot = idx + 1;
-              cutEnd = t + 2.6;
+            burstAt(r.from.x, r.alt, r.from.z, s, 1);
+            // match cut on the volley's first burst: jump to this shot, hold the fade
+            if (r.k === 0) {
+              const idx = litProps.indexOf(p);
+              if (idx >= 0 && burstShots[idx]) {
+                cutShot = idx + 1;
+                cutEnd = t + 2.6;
+              }
             }
           } else {
             // dud: thud + grey puff, comic and brief
             sfxThud();
             for (let i = 0; i < 14; i++) {
               spawn(smoke, {
-                x: p.x, y: 0.6, z: p.z,
+                x: r.from.x, y: 0.6, z: r.from.z,
                 vx: (Math.random() - 0.5) * 1.6, vy: 0.9 + Math.random(), vz: (Math.random() - 0.5) * 1.6,
                 life: 2.6, size: 1.6, color: new THREE.Color(0x6f747a), grow: 1.4, soft: 1,
               });
@@ -484,14 +530,14 @@ export function startShow(
     }
     // trails from burning stars
     if (frame % 2 === 0) {
-      for (let i = 0; i < SPARK_MAX; i += 7) {
-        if (sparks.trail[i]! > 0 && sparks.life[i]! > 0.3) {
+      for (let i = 0; i < SPARK_MAX; i += 4) {
+        if ((sparks.trail[i] ?? 0) > 0 && (sparks.life[i] ?? 0) > 0.25) {
           spawn(sparks, {
             x: sparks.x[i]!, y: sparks.y[i]!, z: sparks.z[i]!,
             vx: sparks.vx[i]! * 0.12, vy: sparks.vy[i]! * 0.12, vz: sparks.vz[i]! * 0.12,
-            life: 0.5, size: sparks.size[i]! * 0.55,
-            color: tmpColor.setRGB(sparks.r[i]!, sparks.g[i]!, sparks.b[i]!),
-            drag: 0.94, grav: 1.5, flick: 1,
+            life: 0.65, size: (sparks.size[i] ?? 0.3) * 0.6,
+            color: tmpColor.setRGB((sparks.r[i] ?? 0) * 0.55, (sparks.g[i] ?? 0) * 0.55, (sparks.b[i] ?? 0) * 0.55),
+            drag: 0.95, grav: 1.2, flick: 0.5,
           });
         }
       }
@@ -562,5 +608,6 @@ export function startShow(
       for (let i = 0; i < SPARK_MAX; i++) if ((sparks.life[i] ?? 0) > 0) n++;
       return n;
     },
+    shellsLaunched: () => launchedShells,
   };
 }

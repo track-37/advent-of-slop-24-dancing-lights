@@ -505,7 +505,10 @@ export function buildField(scene: THREE.Scene, dom: HTMLElement): FieldHandle {
   controls.target.set(0, 0.8, 0);
   controls.enableDamping = true;
   controls.dampingFactor = 0.06;
-  controls.enablePan = false;
+  // pan is how people actually move around a field: right-drag / two-finger,
+  // and the target stays inside the field so nobody gets lost over the trees
+  controls.enablePan = true;
+  controls.screenSpacePanning = true;
   controls.minDistance = 5;
   controls.maxDistance = 28;
   controls.minPolarAngle = 0.95;
@@ -514,6 +517,9 @@ export function buildField(scene: THREE.Scene, dom: HTMLElement): FieldHandle {
   let t = 0;
   function update(dt: number): void {
     t += dt;
+    controls.target.x = Math.max(-14, Math.min(14, controls.target.x));
+    controls.target.z = Math.max(-14, Math.min(14, controls.target.z));
+    controls.target.y = Math.max(0, Math.min(8, controls.target.y));
     const pos = snowGeo.getAttribute('position');
     for (let i = 0; i < FLAKES; i++) {
       let y = pos.getY(i) - fspeed[i]! * dt;

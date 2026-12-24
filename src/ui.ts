@@ -530,6 +530,7 @@ const FIELD_CSS = `
     background:transparent;border:none;box-shadow:none;padding:0}
   #ftoolbar .plate-brass{display:none}
   #ftoolbar .fphase{display:none}
+  #ftoolbar .fhint{display:none}
   #fsel{bottom:92px;right:8px;left:8px;width:auto}
 }
 `;
@@ -548,6 +549,9 @@ export function buildFieldUi(hooks: FieldUiHooks): FieldUiHandle {
   const phase = el('span');
   phase.className = 'fphase';
   phase.textContent = 'Field · dusk';
+  const hint = el('div', 'note fhint');
+  hint.textContent = 'drag orbit · right-drag / two-finger pan · wheel zoom';
+  hint.style.cssText = 'flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
   const toBench = el<HTMLButtonElement>('button', 'btn-steel');
   toBench.type = 'button';
   toBench.textContent = '← Bench';
@@ -564,7 +568,7 @@ export function buildFieldUi(hooks: FieldUiHooks): FieldUiHandle {
   go.style.cssText = 'flex:0 0 auto;padding:0 18px;opacity:.4';
   go.disabled = true;
   go.addEventListener('click', () => hooks.onGo());
-  toolbar.append(plate, phase, toBench, copy, go);
+  toolbar.append(plate, phase, hint, toBench, copy, go);
 
   // timeline strip: one bar per lit shell, gaps = the fuse chain's rhythm
   const time = el('div');

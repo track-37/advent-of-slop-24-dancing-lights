@@ -399,9 +399,11 @@ function onShowEnd(): void {
       const p = state.props.find((q) => q.id === id);
       return p !== undefined && p.shellIds.length > 0;
     }).length;
+    // the card counts shells, not props: a rack volley is several shells
+    const shells = show === null ? lit : show.shellsLaunched();
     const stats = showend.querySelector('#showstats');
     if (stats !== null) {
-      stats.textContent = `${lit} shell${lit === 1 ? '' : 's'} in the sky · ${Math.round(plan.total)} s of dusk · ${state.chain.length} cut${state.chain.length === 1 ? '' : 's'} of fuse`;
+      stats.textContent = `${shells} shell${shells === 1 ? '' : 's'} in the sky · ${Math.round(plan.total)} s of dusk · ${state.chain.length} cut${state.chain.length === 1 ? '' : 's'} of fuse`;
     }
     showend.style.display = 'flex';
   }, 950);
@@ -713,6 +715,7 @@ requestAnimationFrame(frame);
   showDbg: () => (show === null ? null : show.dbg()),
   showShots: () => (show === null ? null : show.shots()),
   showBurstTimes: () => (show === null ? [] : show.burstTimes()),
+  showShells: () => (show === null ? -1 : show.shellsLaunched()),
   showFreeze: (on: boolean) => show?.freeze(on),
   showAlive: () => (show === null ? -1 : show.alive()),
   select: (id: number | null) => {
