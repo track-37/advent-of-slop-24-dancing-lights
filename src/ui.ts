@@ -10,6 +10,7 @@ import {
   type Caliber,
   type FuseColor,
   type PatternId,
+  type PropSpec,
   type ShellSpec,
 } from './state';
 
@@ -22,9 +23,11 @@ export interface UiHooks {
   onShelve(name: string): void;
   onUndo(): void;
   onStrip(): void;
+  onField(): void;
 }
 
 export interface UiHandle {
+  root: HTMLElement;
   sync(spec: ShellSpec): void;
   setPhaseLabel(text: string): void;
 }
@@ -57,7 +60,7 @@ html,body{height:100%;overflow:hidden;background:#171310}
 #chrome>*{pointer-events:auto}
 /* top steel toolbar; right padding reserves the advent-badge corner */
 #toolbar{position:absolute;top:0;left:0;right:0;height:52px;display:flex;align-items:center;gap:10px;
-  padding:0 150px 0 12px;background:var(--tex-brush),var(--tex-noise),var(--grad-steel);
+  padding:0 370px 0 12px;background:var(--tex-brush),var(--tex-noise),var(--grad-steel);
   border-bottom:1px solid var(--steel-edge);box-shadow:0 2px 8px rgba(0,0,0,.45)}
 .plate-brass{background:var(--tex-brush),var(--grad-brass);border:1px solid var(--brass-edge);border-radius:4px;
   box-shadow:inset 0 1px 0 rgba(255,240,200,.7),0 1px 3px rgba(0,0,0,.4);color:var(--brass-ink);
@@ -118,7 +121,11 @@ select{width:100%;min-height:44px;border:1px solid var(--steel-edge);border-radi
 .tile .glyph{font-size:20px;line-height:1}
 /* mobile: inspector becomes a bottom sheet above the tool strip */
 @media (max-width:760px){
-  #toolbar{display:none} /* the advent badge owns the top corner on phones */
+  /* phones: the badge owns the top corner — nav becomes a floating column under it */
+  #toolbar{top:56px;right:8px;left:auto;height:auto;flex-direction:column;align-items:flex-end;gap:6px;
+    background:transparent;border:none;box-shadow:none;padding:0}
+  #toolbar .plate-brass{display:none}
+  #toolbar #phase{display:none}
   #inspector{top:auto;bottom:84px;right:8px;left:8px;width:auto;max-height:44vh;overflow-y:auto}
   #tools{height:76px}
 }
@@ -145,7 +152,12 @@ export function buildUi(hooks: UiHooks): UiHandle {
   const phase = el('span');
   phase.id = 'phase';
   phase.textContent = 'Workbench · garage';
-  toolbar.append(plate, phase);
+  const toField = el<HTMLButtonElement>('button', 'btn-steel');
+  toField.type = 'button';
+  toField.textContent = 'To the field →';
+  toField.style.cssText = 'margin-left:auto;flex:0 0 auto;padding:0 14px';
+  toField.addEventListener('click', () => hooks.onField());
+  toolbar.append(plate, phase, toField);
 
   // inspector
   const insp = el('div');
@@ -381,5 +393,193 @@ export function buildUi(hooks: UiHooks): UiHandle {
     phase.textContent = text;
   }
 
-  return { sync, setPhaseLabel };
+  return { root, sync, setPhaseLabel };
+}
+
+// -- field chrome ------------------------------------------------------------------------
+
+export type FieldTool =
+  | { kind: 'rack' | 'stake'; caliber: Caliber }
+  | { kind: 'shell'; shellId: number };
+
+export interface FieldUiHooks {
+  onBench(): void;
+  onTool(t: FieldTool | null): void;
+  onUnseat(): void;
+  onPull(): void;
+  onGo(): void;
+}
+
+export interface FieldUiHandle {
+  root: HTMLElement;
+  sync(shelves: ShellSpec[], seated: Set<number>, selected: PropSpec | null, armed: FieldTool | null): void;
+  toast(msg: string): void;
+  setGoEnabled(on: boolean): void;
+}
+
+const FIELD_CSS = `
+#fieldchrome{position:fixed;inset:0;pointer-events:none;font-family:var(--font-ui)}
+#fieldchrome>*{pointer-events:auto}
+#ftoolbar{position:absolute;top:0;left:0;right:0;height:52px;display:flex;align-items:center;gap:10px;
+  padding:0 370px 0 12px;background:var(--tex-brush),var(--tex-noise),var(--grad-steel);
+  border-bottom:1px solid var(--steel-edge);box-shadow:0 2px 8px rgba(0,0,0,.45)}
+#ftray{position:absolute;left:0;right:0;bottom:0;min-height:76px;display:flex;align-items:center;gap:8px;
+  padding:8px 12px;background:linear-gradient(180deg,#4a5057,#33383e 45%,#24272c);
+  border-top:1px solid #14161a;box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 -2px 8px rgba(0,0,0,.5);
+  overflow-x:auto}
+.chip{flex:0 0 auto;min-height:44px;border:1px solid var(--steel-edge);border-radius:10px;
+  background:var(--tex-brush),var(--grad-steel);box-shadow:var(--shadow-raise);color:var(--steel-ink);
+  text-shadow:var(--lp-on-light);font:600 10px/1.1 var(--font-ui);letter-spacing:.04em;text-transform:uppercase;
+  display:flex;align-items:center;gap:6px;padding:0 10px;cursor:pointer}
+.chip[aria-pressed="true"]{background:linear-gradient(180deg,#aeb4bb,#c6ccd2);box-shadow:var(--shadow-press)}
+.chip .dot{width:12px;height:12px;border-radius:50%;border:1px solid rgba(0,0,0,.4);flex:0 0 auto}
+.chip .sep{width:1px;align-self:stretch;background:rgba(0,0,0,.25);margin:0 2px}
+#fsel{position:absolute;right:12px;bottom:92px;width:230px;border-radius:10px;overflow:hidden;
+  background:var(--tex-noise),var(--grad-steel);border:1px solid var(--steel-edge);box-shadow:0 2px 8px rgba(0,0,0,.45)}
+#fsel header{position:relative;background:var(--tex-noise),var(--grad-leather);padding:8px 10px;
+  border-bottom:1px solid var(--leather-edge);color:#f3e9d2;text-shadow:var(--lp-on-dark);
+  font:700 11px/1 var(--font-ui);letter-spacing:.08em;text-transform:uppercase}
+#fsel header::after{content:"";position:absolute;inset:4px;pointer-events:none;border:2px dashed var(--stitch);border-radius:6px;opacity:.9}
+#fsel .body{padding:8px 10px;display:flex;gap:8px}
+#fsel .body button{flex:1}
+#ftoast{position:absolute;top:64px;left:50%;transform:translateX(-50%);max-width:80vw;
+  background:linear-gradient(180deg,#1a1e18,#242a20);border:1px solid #0c0e0a;border-radius:8px;
+  box-shadow:inset 0 2px 6px rgba(0,0,0,.8);color:#9fe870;text-shadow:0 0 6px rgba(120,255,120,.5);
+  font:700 12px/1.3 var(--font-readout);padding:8px 14px;opacity:0;transition:opacity .25s;pointer-events:none!important}
+#ftoast.show{opacity:1}
+@media (max-width:760px){
+  /* phones: the badge owns the top corner — nav becomes a floating column under it */
+  #ftoolbar{top:56px;right:8px;left:auto;height:auto;flex-direction:column;align-items:flex-end;gap:6px;
+    background:transparent;border:none;box-shadow:none;padding:0}
+  #ftoolbar .plate-brass{display:none}
+  #ftoolbar .fphase{display:none}
+  #fsel{bottom:92px;right:8px;left:8px;width:auto}
+}
+`;
+
+export function buildFieldUi(hooks: FieldUiHooks): FieldUiHandle {
+  const style = el('style');
+  style.textContent = FIELD_CSS;
+  document.head.append(style);
+  const root = el('div');
+  root.id = 'fieldchrome';
+
+  const toolbar = el('div');
+  toolbar.id = 'ftoolbar';
+  const plate = el('div', 'plate-brass');
+  plate.textContent = 'Dancing lights';
+  const phase = el('span');
+  phase.className = 'fphase';
+  phase.textContent = 'Field · dusk';
+  const toBench = el<HTMLButtonElement>('button', 'btn-steel');
+  toBench.type = 'button';
+  toBench.textContent = '← Bench';
+  toBench.style.cssText = 'margin-left:auto;flex:0 0 auto;padding:0 14px';
+  toBench.addEventListener('click', () => hooks.onBench());
+  const go = el<HTMLButtonElement>('button', 'btn-steel');
+  go.type = 'button';
+  go.textContent = 'GO';
+  go.style.cssText = 'flex:0 0 auto;padding:0 18px;opacity:.4';
+  go.disabled = true;
+  go.addEventListener('click', () => hooks.onGo());
+  toolbar.append(plate, phase, toBench, go);
+
+  const tray = el('div');
+  tray.id = 'ftray';
+  const sel = el('div');
+  sel.id = 'fsel';
+  sel.hidden = true;
+  const selHead = el('header');
+  const selBody = el('div', 'body');
+  const unseat = el<HTMLButtonElement>('button', 'btn-steel');
+  unseat.type = 'button';
+  unseat.textContent = 'Unseat';
+  unseat.addEventListener('click', () => hooks.onUnseat());
+  const pull = el<HTMLButtonElement>('button', 'btn-steel');
+  pull.type = 'button';
+  pull.textContent = 'Pull prop';
+  pull.addEventListener('click', () => hooks.onPull());
+  selBody.append(unseat, pull);
+  sel.append(selHead, selBody);
+
+  const toast = el('div');
+  toast.id = 'ftoast';
+  root.append(toolbar, tray, sel, toast);
+  document.body.append(root);
+
+  let toastTimer = 0;
+  function toastMsg(msg: string): void {
+    toast.textContent = msg;
+    toast.classList.add('show');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => toast.classList.remove('show'), 2600);
+  }
+
+  function toolPressed(t: FieldTool | null, armed: FieldTool | null): boolean {
+    if (t === null || armed === null) return false;
+    if (t.kind === 'shell' || armed.kind === 'shell') {
+      return t.kind === 'shell' && armed.kind === 'shell' && t.shellId === armed.shellId;
+    }
+    return t.kind === armed.kind && t.caliber === armed.caliber;
+  }
+
+  function sync(shelves: ShellSpec[], seated: Set<number>, selected: PropSpec | null, armed: FieldTool | null): void {
+    tray.textContent = '';
+    const tools: FieldTool[] = [
+      { kind: 'rack', caliber: 2 },
+      { kind: 'rack', caliber: 4 },
+      { kind: 'rack', caliber: 6 },
+      { kind: 'stake', caliber: 4 },
+    ];
+    for (const t of tools) {
+      const b = el<HTMLButtonElement>('button', 'chip');
+      b.type = 'button';
+      b.textContent = t.kind === 'rack' ? 'Rack ' + t.caliber + '"' : 'Stake';
+      b.setAttribute('aria-pressed', String(toolPressed(t, armed)));
+      b.addEventListener('click', () => hooks.onTool(toolPressed(t, armed) ? null : t));
+      tray.append(b);
+    }
+    const sep = el('div', 'sep');
+    tray.append(sep);
+    const free = shelves.filter((s) => !seated.has(s.id));
+    if (free.length === 0) {
+      const hint = el('div', 'chip');
+      hint.textContent = shelves.length === 0 ? 'shelf empty — build a shell' : 'all shells placed';
+      hint.style.cursor = 'default';
+      tray.append(hint);
+    }
+    for (const s of free) {
+      const b = el<HTMLButtonElement>('button', 'chip');
+      b.type = 'button';
+      const dot = el('div', 'dot');
+      dot.style.background = s.zoneColors[0] ?? '#ff2a1a';
+      const label = el('span');
+      label.textContent = s.name + ' ' + s.caliber + '"';
+      b.append(dot, label);
+      b.setAttribute('aria-pressed', String(toolPressed({ kind: 'shell', shellId: s.id }, armed)));
+      b.addEventListener('click', () => {
+        const armedAtRender = armed;
+        const next: FieldTool | null = toolPressed({ kind: 'shell', shellId: s.id }, armedAtRender)
+          ? null
+          : { kind: 'shell', shellId: s.id };
+        hooks.onTool(next);
+      });
+      tray.append(b);
+    }
+
+    sel.hidden = selected === null;
+    if (selected !== null) {
+      selHead.textContent =
+        (selected.kind === 'rack' ? 'Rack' : 'Stake') + ' #' + selected.id + ' · ' + selected.caliber + '"';
+      unseat.disabled = selected.shellIds.length === 0;
+      unseat.style.opacity = selected.shellIds.length === 0 ? '.4' : '1';
+    }
+  }
+
+  function setGoEnabled(on: boolean): void {
+    go.disabled = !on;
+    go.style.opacity = on ? '1' : '.4';
+  }
+
+  return { root, sync, toast: toastMsg, setGoEnabled };
 }

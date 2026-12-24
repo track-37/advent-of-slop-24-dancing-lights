@@ -1,10 +1,19 @@
 // Day 24 — "Dancing lights": entry point. One canvas, three scene states (bench / field /
-// show); round 1 ships the bench. rAF wrapped in try/catch (workspace day-14 lesson).
+// show); round 3 ships bench + field. rAF wrapped in try/catch (workspace day-14 lesson).
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildBench, type BenchHandle } from './bench';
-import { buildUi, type UiHandle } from './ui';
-import { defaultSpec, PATTERNS, type Caliber, type FuseColor, type PatternId, type ShellSpec } from './state';
+import { buildField, type FieldHandle } from './field';
+import { buildUi, buildFieldUi, type FieldTool, type UiHandle } from './ui';
+import {
+  defaultSpec,
+  PATTERNS,
+  seatedIds,
+  type Caliber,
+  type FuseColor,
+  type PatternId,
+  type ShellSpec,
+} from './state';
 
 const app = document.querySelector<HTMLElement>('#app');
 if (app === null) throw new Error('Missing #app in index.html');
@@ -29,7 +38,9 @@ pmrem.dispose();
 const state = {
   phase: 'bench' as 'bench' | 'field' | 'show',
   shells: [] as ShellSpec[], // the ready shelf = the field's inventory
-  nextId: 1,
+  props: [] as Array<{ id: number; kind: 'rack' | 'stake'; caliber: Caliber; x: number; z: number; shellIds: number[] }>,
+  nextId: 2, // id 1 is the working shell on the bench
+  nextPropId: 1,
 };
 let working: ShellSpec = defaultSpec(1, 6);
 const undoStack: ShellSpec[] = [];
@@ -38,6 +49,11 @@ const undoStack: ShellSpec[] = [];
 const bench: BenchHandle = buildBench(scene, renderer.domElement);
 bench.apply(working);
 bench.syncShelf(state.shells);
+
+// -- field ------------------------------------------------------------------------------
+const field: FieldHandle = buildField(scene, renderer.domElement);
+field.syncProps(state.props, state.shells);
+field.group.visible = false;
 
 // -- ui ---------------------------------------------------------------------------------
 function applyWorking(patch: Partial<ShellSpec>, record = true): void {
@@ -62,9 +78,13 @@ const ui: UiHandle = buildUi({
     applyWorking({ zoneColors: zc });
   },
   onShelve: (name: string) => {
-    if (state.shells.length >= 12) return; // shelf full: tags will say so in round 3
+    if (state.shells.length >= 12) {
+      fieldToast('shelf full — twelve shells is a show');
+      return;
+    }
     state.shells.push({ ...working, name });
-    working = defaultSpec(state.nextId++, working.caliber);
+    working = defaultSpec(state.nextId, working.caliber);
+    state.nextId += 1;
     undoStack.length = 0;
     bench.apply(working);
     ui.sync(working);
@@ -78,8 +98,182 @@ const ui: UiHandle = buildUi({
     ui.sync(working);
   },
   onStrip: () => applyWorking(defaultSpec(working.id, working.caliber)),
+  onField: () => setPhase('field'),
 });
 ui.sync(working);
+
+const fieldUi = buildFieldUi({
+  onBench: () => setPhase('bench'),
+  onTool: (t) => {
+    armed = t;
+    refreshFieldUi();
+  },
+  onUnseat: () => {
+    const p = state.props.find((q) => q.id === selectedProp);
+    if (p) p.shellIds = [];
+    syncField();
+  },
+  onPull: () => {
+    state.props = state.props.filter((q) => q.id !== selectedProp);
+    selectedProp = null;
+    field.select(null);
+    syncField();
+  },
+  onGo: () => fieldToast('string the fuses first — round 4'),
+});
+
+// -- phase switching ---------------------------------------------------------------------
+let armed: FieldTool | null = null;
+let selectedProp: number | null = null;
+
+function setPhase(p: 'bench' | 'field' | 'show'): void {
+  state.phase = p;
+  bench.group.visible = p === 'bench';
+  field.group.visible = p !== 'bench';
+  ui.root.style.display = p === 'bench' ? '' : 'none';
+  fieldUi.root.style.display = p === 'bench' ? 'none' : '';
+  bench.controls.enabled = p === 'bench';
+  field.controls.enabled = p === 'field';
+  // settle the camera orientation before any input: an identity quaternion would
+  // raycast straight down -Z (the phantom (7, -44.5) placement)
+  field.controls.update();
+  bench.controls.update();
+  if (p !== 'bench') {
+    armed = null;
+    field.setGhost(null);
+    selectedProp = null;
+    field.select(null);
+    syncField();
+  }
+}
+
+function syncField(): void {
+  field.syncProps(state.props, state.shells);
+  fieldUi.sync(state.shells, seatedIds(state), state.props.find((q) => q.id === selectedProp) ?? null, armed);
+}
+function fieldToast(msg: string): void {
+  fieldUi.toast(msg);
+}
+function refreshFieldUi(): void {
+  syncField();
+}
+
+// -- field placement pointers ------------------------------------------------------------
+let downX = 0;
+let downY = 0;
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  downX = e.clientX;
+  downY = e.clientY;
+});
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (state.phase !== 'field') return;
+  if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return; // orbit drag, not a tap
+  const hit = field.raycast(e.clientX, e.clientY, renderer.domElement);
+  if (hit === null) return;
+  const tool = armed; // alias: narrowing doesn't carry into closures (TS7)
+  if (tool === null) {
+    // prop hit selects it; a ground tap near a prop selects that prop too
+    // (racks and stakes are thin — pixel-perfect taps are not a fair ask)
+    const near =
+      hit.kind === 'prop'
+        ? state.props.find((q) => q.id === hit.propId) ?? null
+        : state.props.find((q) => Math.hypot(q.x - hit.x, q.z - hit.z) < 0.9) ?? null;
+    selectedProp = near === null ? null : near.id;
+    field.select(selectedProp);
+    syncField();
+    return;
+  }
+  const snap = (v: number): number => Math.round(v * 2) / 2;
+  if (Math.abs(hit.x) > 20 || Math.abs(hit.z) > 20) {
+    // a tap that raycasts to the horizon is not a placement: say so, keep the field sane
+    fieldToast('too far out — set it in the field');
+    return;
+  }
+  if (new URLSearchParams(window.location.search).has('taplog')) {
+    console.log('TAP', JSON.stringify(hit), 'tool', JSON.stringify(tool));
+  }
+  if (tool.kind === 'rack' || tool.kind === 'stake') {
+    state.props.push({
+      id: state.nextPropId++,
+      kind: tool.kind,
+      caliber: tool.caliber,
+      x: snap(hit.x),
+      z: snap(hit.z),
+      shellIds: [],
+    });
+    syncField();
+    return;
+  }
+  // shell tool
+  if (tool.kind !== 'shell') return;
+  const shellId = tool.shellId;
+  const sh = state.shells.find((s) => s.id === shellId);
+  if (sh === undefined) return;
+  if (hit.kind === 'prop') {
+    const p = state.props.find((q) => q.id === hit.propId);
+    if (p === undefined) return;
+    if (p.kind === 'rack') {
+      if (p.shellIds.length >= 3) {
+        fieldToast('that rack is full');
+        return;
+      }
+      if (p.caliber !== sh.caliber) {
+        fieldToast(`tubes are ${p.caliber}" — this shell is ${sh.caliber}"`);
+        return;
+      }
+      p.shellIds.push(sh.id);
+    } else {
+      if (p.shellIds.length >= 1) {
+        fieldToast('one shell per stake');
+        return;
+      }
+      p.shellIds.push(sh.id);
+      p.caliber = sh.caliber;
+    }
+  } else {
+    // ground: a dropped shell finds a nearby holder first (idiot-proof), else grows its own stake
+    const near = state.props.find((q) => Math.hypot(q.x - hit.x, q.z - hit.z) < 0.8);
+    if (near !== undefined) {
+      if (near.kind === 'rack') {
+        if (near.shellIds.length >= 3) fieldToast('that rack is full');
+        else if (near.caliber !== sh.caliber) fieldToast(`tubes are ${near.caliber}" — this shell is ${sh.caliber}"`);
+        else near.shellIds.push(sh.id);
+      } else if (near.shellIds.length >= 1) {
+        fieldToast('one shell per stake');
+      } else {
+        near.shellIds.push(sh.id);
+        near.caliber = sh.caliber;
+      }
+    } else {
+      state.props.push({
+        id: state.nextPropId++,
+        kind: 'stake',
+        caliber: sh.caliber,
+        x: snap(hit.x),
+        z: snap(hit.z),
+        shellIds: [sh.id],
+      });
+    }
+  }
+  syncField();
+});
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (state.phase !== 'field') return;
+  const tool = armed;
+  if (tool === null) return;
+  const shellId = tool.kind === 'shell' ? tool.shellId : -1;
+  const hit = field.raycast(e.clientX, e.clientY, renderer.domElement);
+  if (hit === null) return;
+  const snap = (v: number): number => Math.round(v * 2) / 2;
+  const ghost =
+    tool.kind === 'rack'
+      ? field.makeRackGhost(tool.caliber)
+      : tool.kind === 'stake'
+        ? field.makeStakeGhost(tool.caliber)
+        : field.makeShellGhost(state.shells.find((s) => s.id === shellId) ?? defaultSpec(1, 4));
+  ghost.position.set(snap(hit.x), 0, snap(hit.z));
+  field.setGhost(ghost);
+});
 
 // -- sizing -----------------------------------------------------------------------------
 function resize(): void {
@@ -92,6 +286,9 @@ function resize(): void {
   // portrait phones: widen the vertical fov so the bench still fits the narrow frame
   cam.fov = cam.aspect < 0.9 ? 58 : cam.aspect < 1.2 ? 46 : 38;
   cam.updateProjectionMatrix();
+  field.camera.aspect = w / h;
+  field.camera.fov = w / h < 0.9 ? 60 : 45;
+  field.camera.updateProjectionMatrix();
 }
 const ro = new ResizeObserver(resize);
 ro.observe(renderer.domElement);
@@ -108,14 +305,22 @@ bench.apply = (s: ShellSpec) => {
 };
 
 // -- loop -------------------------------------------------------------------------------
+const clock = new THREE.Clock();
 function frame(): void {
   try {
-    bench.controls.update();
+    const dt = Math.min(clock.getDelta(), 0.1);
+    if (state.phase === 'bench') {
+      bench.controls.update();
+      renderer.render(scene, bench.controls.object as THREE.PerspectiveCamera);
+    } else {
+      field.controls.update();
+      field.update(dt);
+      renderer.render(scene, field.camera);
+    }
     if (shadowDirty > 0) {
       renderer.shadowMap.needsUpdate = true;
       shadowDirty--;
     }
-    renderer.render(scene, bench.controls.object as THREE.PerspectiveCamera);
   } catch (err) {
     (window as unknown as { lastFrameError?: string }).lastFrameError =
       err instanceof Error ? (err.stack ?? err.message) : String(err);
@@ -129,7 +334,31 @@ requestAnimationFrame(frame);
   state,
   spec: () => working,
   set: (patch: Partial<ShellSpec>) => applyWorking(patch),
+  shelve: (name: string) => {
+    // probe helper: shelve without going through the DOM
+    if (state.shells.length >= 12) return;
+    state.shells.push({ ...working, name });
+    working = defaultSpec(state.nextId, working.caliber);
+    state.nextId += 1;
+    bench.apply(working);
+    ui.sync(working);
+    bench.syncShelf(state.shells);
+  },
   bench,
+  field,
+  fieldUi,
+  setPhase,
+  arm: (t: FieldTool | null) => {
+    armed = t;
+    refreshFieldUi();
+  },
+  armedTool: () => armed,
+  select: (id: number | null) => {
+    selectedProp = id;
+    field.select(id);
+    syncField();
+  },
   renderer,
   scene,
+  THREE,
 };

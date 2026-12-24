@@ -263,10 +263,28 @@ export function defaultSpec(id: number, caliber: Caliber = 6): ShellSpec {
   };
 }
 
+export interface PropSpec {
+  id: number;
+  kind: 'rack' | 'stake';
+  caliber: Caliber; // rack tube caliber; the caliber a stake is cupped for
+  x: number;
+  z: number;
+  shellIds: number[]; // seated shells (rack: up to 3, stake: 1)
+}
+
 export interface DayState {
   phase: 'bench' | 'field' | 'show';
   shells: ShellSpec[]; // the ready shelf
+  props: PropSpec[]; // racks & stakes standing in the field
   nextId: number;
+  nextPropId: number;
+}
+
+/** Shells currently seated in some prop (the un-placeable ones). */
+export function seatedIds(state: DayState): Set<number> {
+  const s = new Set<number>();
+  for (const p of state.props) for (const id of p.shellIds) s.add(id);
+  return s;
 }
 
 export function clamp01(v: number): number {
