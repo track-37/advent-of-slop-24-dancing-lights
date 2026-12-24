@@ -209,6 +209,7 @@ export interface ShowHandle {
   bursts(): number;
   dbg(): { t: number; shot: number; cut: number; cam: [number, number, number]; fwd: [number, number, number]; burst: [number, number, number] };
   shots(): Array<{ t0: number; t1: number; look: [number, number, number] }>;
+  burstTimes(): number[];
   freeze(on: boolean): void;
   alive(): number;
 }
@@ -281,9 +282,9 @@ export function startShow(
   shots.push({
     t0: plan.total + 1,
     t1: plan.total + 8,
-    from: new THREE.Vector3(0, 9, 24),
-    to: new THREE.Vector3(0, 13, 30),
-    look: new THREE.Vector3(0, 10, 0),
+    from: new THREE.Vector3(0, 7, 18),
+    to: new THREE.Vector3(0, 10, 23),
+    look: new THREE.Vector3(0, 5, 0),
   });
 
   // -- chain spark race ----------------------------------------------------------------
@@ -552,6 +553,7 @@ export function startShow(
       burst: [lastBurst.x, lastBurst.y, lastBurst.z] as [number, number, number],
     }),
     shots: () => shots.map((s) => ({ t0: +s.t0.toFixed(1), t1: +s.t1.toFixed(1), look: s.look.toArray() as [number, number, number] })),
+    burstTimes: () => rockets.map((r) => r.t0 + r.tFuse),
     freeze: (on: boolean) => {
       frozen = on;
     },

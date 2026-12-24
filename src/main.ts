@@ -685,6 +685,7 @@ requestAnimationFrame(frame);
   showBursts: () => (show === null ? -1 : show.bursts()),
   showDbg: () => (show === null ? null : show.dbg()),
   showShots: () => (show === null ? null : show.shots()),
+  showBurstTimes: () => (show === null ? [] : show.burstTimes()),
   showFreeze: (on: boolean) => show?.freeze(on),
   showAlive: () => (show === null ? -1 : show.alive()),
   select: (id: number | null) => {
