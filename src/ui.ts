@@ -1,0 +1,307 @@
+// Day 24 — the chrome: day-21 skeuomorphic tokens (brushed steel, brass, leather, wood, LCD,
+// letterpress, glass) over the canvas. DOM, not WebGL: 44px targets, top light source only.
+import {
+  FUSE_LABEL,
+  PATTERNS,
+  POWDER_BAND,
+  fuseSeconds,
+  specTags,
+  type Caliber,
+  type FuseColor,
+  type PatternId,
+  type ShellSpec,
+} from './state';
+
+export interface UiHooks {
+  onCaliber(c: Caliber): void;
+  onPowder(g: number): void;
+  onFuse(color: FuseColor, ft: number): void;
+  onPattern(p: PatternId): void;
+  onStrip(): void;
+}
+
+export interface UiHandle {
+  sync(spec: ShellSpec): void;
+  setPhaseLabel(text: string): void;
+}
+
+const CSS = `
+:root{
+  --font-ui:"Helvetica Neue",Helvetica,Arial,sans-serif;
+  --font-readout:"Menlo","Monaco","Courier New",monospace;
+  --steel-0:#f4f6f8; --steel-1:#dfe3e7; --steel-2:#c9ced4; --steel-3:#b8bec5;
+  --steel-edge:#8a9096; --steel-ink:#33383d;
+  --grad-steel:linear-gradient(180deg,var(--steel-0) 0%,var(--steel-1) 42%,var(--steel-2) 58%,var(--steel-3) 100%);
+  --tex-brush:repeating-linear-gradient(180deg,rgba(255,255,255,.07) 0 1px,rgba(0,0,0,.045) 1px 2px,transparent 2px 3px);
+  --grad-brass:linear-gradient(180deg,#f2dc94 0%,#d9b45e 45%,#b98f3e 55%,#dcb96a 100%);
+  --brass-edge:#7a5f26; --brass-ink:#57431a;
+  --grad-leather:radial-gradient(130% 130% at 30% 18%,#7a5232 0%,#5f3f26 55%,#46301d 100%);
+  --leather-edge:#2e2013; --stitch:#e7dabc;
+  --grad-wood:linear-gradient(180deg,#5a4128 0%,#4a3520 50%,#3c2a18 100%);
+  --tex-wood:repeating-linear-gradient(92deg,rgba(0,0,0,.14) 0 2px,transparent 2px 6px,rgba(255,255,255,.045) 6px 7px,transparent 7px 13px);
+  --tex-noise:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.05'/%3E%3C/svg%3E");
+  --shadow-raise:0 1px 2px rgba(0,0,0,.25),0 4px 10px rgba(0,0,0,.18),inset 0 1px 0 rgba(255,255,255,.8),inset 0 -2px 3px rgba(0,0,0,.12);
+  --shadow-press:inset 0 2px 5px rgba(0,0,0,.28),inset 0 1px 1px rgba(0,0,0,.22);
+  --lp-on-light:0 1px 0 rgba(255,255,255,.65);
+  --lp-on-dark:0 1px 1px rgba(0,0,0,.5);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:#171310}
+#app{position:fixed;inset:0}
+#app canvas{display:block;width:100%;height:100%;touch-action:none}
+#chrome{position:fixed;inset:0;pointer-events:none;font-family:var(--font-ui)}
+#chrome>*{pointer-events:auto}
+/* top steel toolbar; right padding reserves the advent-badge corner */
+#toolbar{position:absolute;top:0;left:0;right:0;height:52px;display:flex;align-items:center;gap:10px;
+  padding:0 150px 0 12px;background:var(--tex-brush),var(--tex-noise),var(--grad-steel);
+  border-bottom:1px solid var(--steel-edge);box-shadow:0 2px 8px rgba(0,0,0,.45)}
+.plate-brass{background:var(--tex-brush),var(--grad-brass);border:1px solid var(--brass-edge);border-radius:4px;
+  box-shadow:inset 0 1px 0 rgba(255,240,200,.7),0 1px 3px rgba(0,0,0,.4);color:var(--brass-ink);
+  text-shadow:0 1px 0 rgba(255,240,200,.55);font:700 13px/1 var(--font-ui);letter-spacing:.08em;
+  text-transform:uppercase;padding:7px 12px;white-space:nowrap}
+#phase{color:var(--steel-ink);text-shadow:var(--lp-on-light);font:600 11px/1 var(--font-ui);
+  letter-spacing:.06em;text-transform:uppercase}
+/* leather inspector, right column */
+#inspector{position:absolute;top:64px;right:12px;width:272px;border-radius:10px;overflow:hidden;
+  background:var(--tex-noise),var(--grad-steel);border:1px solid var(--steel-edge);
+  box-shadow:0 2px 8px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.12)}
+#inspector header{position:relative;background:var(--tex-noise),var(--grad-leather);padding:10px 12px;
+  border-bottom:1px solid var(--leather-edge);color:#f3e9d2;text-shadow:var(--lp-on-dark);
+  font:700 12px/1 var(--font-ui);letter-spacing:.08em;text-transform:uppercase}
+#inspector header::after{content:"";position:absolute;inset:5px;pointer-events:none;
+  border:2px dashed var(--stitch);border-radius:6px;opacity:.9}
+#inspector .body{padding:10px 12px 12px;display:flex;flex-direction:column;gap:10px}
+.row label{display:block;color:#6f767d;font:600 10px/1 var(--font-ui);letter-spacing:.08em;
+  text-transform:uppercase;text-shadow:var(--lp-on-light);margin-bottom:5px}
+.seg{display:flex;border-radius:8px;overflow:hidden;border:1px solid var(--steel-edge);
+  box-shadow:inset 0 1px 3px rgba(0,0,0,.25)}
+.seg button{flex:1;min-height:44px;border:none;background:var(--grad-steel);color:var(--steel-ink);
+  font:600 12px/1 var(--font-ui);text-shadow:var(--lp-on-light);cursor:pointer}
+.seg button+button{border-left:1px solid var(--steel-edge)}
+.seg button[aria-pressed="true"]{background:linear-gradient(180deg,#aeb4bb,#c6ccd2);box-shadow:var(--shadow-press)}
+input[type=range]{width:100%;height:26px;-webkit-appearance:none;appearance:none;background:transparent;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:10px;border-radius:5px;
+  background:linear-gradient(180deg,#9aa0a7,#c3c8cd);box-shadow:inset 0 1px 3px rgba(0,0,0,.5),inset 0 -1px 0 rgba(255,255,255,.4)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:24px;height:24px;margin-top:-7px;border-radius:50%;
+  background:radial-gradient(circle at 32% 26%,#fdfdfd,#d3d8dd 55%,#98a0a8);border:1px solid #6f767d;
+  box-shadow:0 2px 4px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.85)}
+input[type=range]::-moz-range-track{height:10px;border-radius:5px;background:#b8bec5}
+input[type=range]::-moz-range-thumb{width:24px;height:24px;border-radius:50%;background:#d3d8dd;border:1px solid #6f767d}
+.lcdrow{display:flex;align-items:center;gap:8px}
+.lcd{background:linear-gradient(180deg,#1a1e18,#242a20);border:1px solid #0c0e0a;border-radius:4px;
+  box-shadow:inset 0 2px 6px rgba(0,0,0,.8),inset 0 -1px 0 rgba(255,255,255,.06);color:#9fe870;
+  text-shadow:0 0 6px rgba(120,255,120,.5);font:700 13px/1 var(--font-readout);padding:5px 8px;min-width:74px;text-align:right}
+.note{color:#6f767d;font:400 10px/1.3 var(--font-ui);text-shadow:var(--lp-on-light)}
+#tags{display:flex;flex-direction:column;gap:4px}
+.tag{border-radius:4px;padding:5px 8px;font:700 10px/1.2 var(--font-ui);letter-spacing:.05em;
+  background:linear-gradient(180deg,#f29a8e,#d95a4a);border:1px solid #8e2a20;color:#fff;text-shadow:var(--lp-on-dark)}
+.tag.ok{background:linear-gradient(180deg,#82d254,#4f9e33);border-color:#2c6a1a}
+.btn-steel{min-height:44px;border:1px solid var(--steel-edge);border-radius:8px;background:var(--tex-brush),var(--tex-noise),var(--grad-steel);
+  color:var(--steel-ink);text-shadow:var(--lp-on-light);font:600 11px/1 var(--font-ui);letter-spacing:.05em;
+  text-transform:uppercase;cursor:pointer;box-shadow:var(--shadow-raise)}
+.btn-steel:active{transform:translateY(1px);box-shadow:var(--shadow-press)}
+select{width:100%;min-height:44px;border:1px solid var(--steel-edge);border-radius:8px;background:#dfe3e7;
+  color:var(--steel-ink);font:600 12px/1 var(--font-ui);padding:0 8px}
+/* bottom wood tool strip */
+#tools{position:absolute;left:0;right:0;bottom:0;height:76px;display:flex;align-items:center;gap:8px;
+  padding:0 12px;background:var(--tex-wood),var(--tex-noise),var(--grad-wood);
+  border-top:1px solid #241a10;box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 -2px 8px rgba(0,0,0,.4);
+  overflow-x:auto}
+.tile{flex:0 0 auto;width:64px;height:64px;border-radius:10px;border:1px solid var(--steel-edge);
+  background:var(--tex-brush),var(--grad-steel);box-shadow:var(--shadow-raise);display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:4px;color:var(--steel-ink);text-shadow:var(--lp-on-light);
+  font:600 9px/1 var(--font-ui);letter-spacing:.06em;text-transform:uppercase;cursor:default}
+.tile .glyph{font-size:20px;line-height:1}
+/* mobile: inspector becomes a bottom sheet above the tool strip */
+@media (max-width:760px){
+  #toolbar{display:none} /* the advent badge owns the top corner on phones */
+  #inspector{top:auto;bottom:84px;right:8px;left:8px;width:auto;max-height:44vh;overflow-y:auto}
+  #tools{height:76px}
+}
+`;
+
+function el<T extends HTMLElement>(tag: string, cls?: string): T {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  return n as T;
+}
+
+export function buildUi(hooks: UiHooks): UiHandle {
+  const style = el('style');
+  style.textContent = CSS;
+  document.head.append(style);
+  const root = el('div');
+  root.id = 'chrome';
+
+  // toolbar
+  const toolbar = el('div');
+  toolbar.id = 'toolbar';
+  const plate = el('div', 'plate-brass');
+  plate.textContent = 'Dancing lights';
+  const phase = el('span');
+  phase.id = 'phase';
+  phase.textContent = 'Workbench · garage';
+  toolbar.append(plate, phase);
+
+  // inspector
+  const insp = el('div');
+  insp.id = 'inspector';
+  const head = el('header');
+  head.textContent = 'Shell spec';
+  const body = el('div', 'body');
+
+  const rCal = el('div', 'row');
+  const lCal = el('label');
+  lCal.textContent = 'Caliber';
+  const segCal = el('div', 'seg');
+  const calBtns: Record<string, HTMLButtonElement> = {};
+  for (const c of [2, 4, 6] as const) {
+    const b = el<HTMLButtonElement>('button');
+    b.type = 'button';
+    b.textContent = c + '"';
+    b.setAttribute('aria-pressed', 'false');
+    b.addEventListener('click', () => hooks.onCaliber(c));
+    calBtns[String(c)] = b;
+    segCal.append(b);
+  }
+  rCal.append(lCal, segCal);
+
+  const rPow = el('div', 'row');
+  const lPow = el('label');
+  lPow.textContent = 'Lift powder';
+  const powRow = el('div', 'lcdrow');
+  const powSlider = el<HTMLInputElement>('input');
+  powSlider.type = 'range';
+  powSlider.min = '0';
+  powSlider.max = '600';
+  powSlider.step = '5';
+  const powLcd = el('div', 'lcd');
+  powSlider.addEventListener('input', () => hooks.onPowder(Number(powSlider.value)));
+  powRow.append(powSlider, powLcd);
+  const powNote = el('div', 'note');
+  rPow.append(lPow, powRow, powNote);
+
+  const rFuse = el('div', 'row');
+  const lFuse = el('label');
+  lFuse.textContent = 'Delay fuse';
+  const segFuse = el('div', 'seg');
+  const fuseBtns: Record<string, HTMLButtonElement> = {};
+  for (const c of ['green', 'yellow', 'pink'] as const) {
+    const b = el<HTMLButtonElement>('button');
+    b.type = 'button';
+    b.textContent = c === 'green' ? 'GRN' : c === 'yellow' ? 'YEL' : 'PNK';
+    b.title = FUSE_LABEL[c];
+    b.setAttribute('aria-pressed', 'false');
+    b.addEventListener('click', () => {
+      fuseColor = c;
+      hooks.onFuse(c, fuseFt);
+    });
+    fuseBtns[c] = b;
+    segFuse.append(b);
+  }
+  const fuseRow = el('div', 'lcdrow');
+  const fuseSlider = el<HTMLInputElement>('input');
+  fuseSlider.type = 'range';
+  fuseSlider.min = '0.08';
+  fuseSlider.max = '1.5';
+  fuseSlider.step = '0.02';
+  const fuseLcd = el('div', 'lcd');
+  let fuseFt = 0.25;
+  fuseSlider.addEventListener('input', () => {
+    fuseFt = Number(fuseSlider.value);
+    hooks.onFuse(fuseColor, fuseFt);
+  });
+  fuseRow.append(fuseSlider, fuseLcd);
+  const fuseNote = el('div', 'note');
+  rFuse.append(lFuse, segFuse, fuseRow, fuseNote);
+
+  const rPat = el('div', 'row');
+  const lPat = el('label');
+  lPat.textContent = 'Star pattern';
+  const patSel = el<HTMLSelectElement>('select');
+  for (const p of Object.keys(PATTERNS) as PatternId[]) {
+    const o = el<HTMLOptionElement>('option');
+    o.value = p;
+    o.textContent = PATTERNS[p].label;
+    patSel.append(o);
+  }
+  patSel.addEventListener('change', () => hooks.onPattern(patSel.value as PatternId));
+  rPat.append(lPat, patSel);
+
+  const rTags = el('div', 'row');
+  const lTags = el('label');
+  lTags.textContent = 'Bench tags';
+  const tags = el('div');
+  tags.id = 'tags';
+  rTags.append(lTags, tags);
+
+  const strip = el<HTMLButtonElement>('button', 'btn-steel');
+  strip.type = 'button';
+  strip.textContent = 'Strip shell (reset)';
+  strip.addEventListener('click', () => hooks.onStrip());
+
+  body.append(rCal, rPow, rFuse, rPat, rTags, strip);
+  insp.append(head, body);
+
+  // wood tool strip
+  const tools = el('div');
+  tools.id = 'tools';
+  const glyphs: Array<[string, string]> = [
+    ['SCOOP', '⛏'],
+    ['SCALE', '⚖'],
+    ['SPOOLS', '〰'],
+    ['STARS', '✦'],
+    ['BURST', '💥'],
+    ['WRAP', '📦'],
+  ];
+  for (const [label, glyph] of glyphs) {
+    const t = el('div', 'tile');
+    t.title = label.toLowerCase();
+    const g = el('div', 'glyph');
+    g.textContent = glyph;
+    const s = el('span');
+    s.textContent = label;
+    t.append(g, s);
+    tools.append(t);
+  }
+
+  root.append(toolbar, insp, tools);
+  document.body.append(root);
+
+  let fuseColor: FuseColor = 'yellow';
+
+  function sync(spec: ShellSpec): void {
+    fuseColor = spec.fuseColor;
+    for (const [k, b] of Object.entries(calBtns)) b.setAttribute('aria-pressed', String(Number(k) === spec.caliber));
+    const [lo, hi] = POWDER_BAND[spec.caliber];
+    powSlider.min = String(Math.max(0, lo - 40));
+    powSlider.max = String(hi + 80);
+    powSlider.value = String(spec.powderG);
+    powLcd.textContent = spec.powderG + ' g';
+    powNote.textContent = `safe band ${lo}–${hi} g`;
+    for (const [k, b] of Object.entries(fuseBtns)) b.setAttribute('aria-pressed', String(k === spec.fuseColor));
+    fuseSlider.value = String(spec.fuseFt);
+    fuseLcd.textContent = fuseSeconds(spec.fuseColor, spec.fuseFt).toFixed(1) + ' s';
+    fuseNote.textContent = FUSE_LABEL[spec.fuseColor];
+    patSel.value = spec.pattern;
+    tags.textContent = '';
+    const t = specTags(spec);
+    if (t.length === 0) {
+      const ok = el('div', 'tag ok');
+      ok.textContent = 'READY FOR THE FIELD';
+      tags.append(ok);
+    } else {
+      for (const line of t) {
+        const d = el('div', 'tag');
+        d.textContent = line;
+        tags.append(d);
+      }
+    }
+  }
+
+  function setPhaseLabel(text: string): void {
+    phase.textContent = text;
+  }
+
+  return { sync, setPhaseLabel };
+}
