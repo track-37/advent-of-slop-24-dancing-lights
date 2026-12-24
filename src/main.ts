@@ -15,6 +15,7 @@ import {
   seatedIds,
   solveChain,
   type Caliber,
+  type ChainPlan,
   type FuseColor,
   type FuseLink,
   type PatternId,
@@ -202,6 +203,7 @@ let armed: FieldTool | null = null;
 let selectedProp: number | null = null;
 
 function setPhase(p: 'bench' | 'field' | 'show'): void {
+  const prev = state.phase;
   state.phase = p;
   // every transition leaves the show, including show -> show ("run it again"):
   // dispose first or the old particle pools stay in the scene
@@ -253,6 +255,15 @@ function setPhase(p: 'bench' | 'field' | 'show'): void {
     field.selectLink(null);
     syncField();
   }
+  // first visit to an unstrung field: say where the chain starts, before
+  // anyone discovers it the hard way (an island of props lights nothing)
+  if (p === 'field' && prev === 'bench' && state.chain.length === 0 && state.shells.length > 0) {
+    fieldToast(
+      state.props.some((q) => q.kind === 'lantern')
+        ? 'string the fuse: select a lantern, then Wire → a rack or stake holding a shell'
+        : 'place a lantern first — it is what lights the chain',
+    );
+  }
 }
 
 function syncField(): void {
@@ -269,7 +280,7 @@ function syncField(): void {
     chain: state.chain,
     selectedLink,
   });
-  fieldUi.setGoEnabled(plan.order.length > 0);
+  fieldUi.setGoEnabled(litShellCount(plan) > 0);
   persist();
 }
 function fieldToast(msg: string): void {
@@ -280,11 +291,25 @@ function refreshFieldUi(): void {
 }
 function tryGo(): void {
   const plan = solveChain(state.props, state.chain, state.shells);
-  if (plan.order.length === 0) {
-    fieldToast('nothing is lit — wire a shell to the lantern');
+  // the plan always contains the lanterns (they are the flame seed), so
+  // "order is non-empty" is not "something will fly": count lit shells
+  if (litShellCount(plan) === 0) {
+    fieldToast(
+      state.chain.length === 0
+        ? 'nothing is lit — select a lantern, then Wire → a rack or stake holding a shell'
+        : 'nothing is lit — the chain must start at a lantern and reach a shell',
+    );
     return;
   }
   setPhase('show');
+}
+function litShellCount(plan: ChainPlan): number {
+  let n = 0;
+  for (const id of plan.order) {
+    const p = state.props.find((q) => q.id === id);
+    if (p !== undefined && p.shellIds.length > 0) n++;
+  }
+  return n;
 }
 
 // -- share link + autosave ---------------------------------------------------------------
@@ -447,7 +472,9 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (hit === null) return;
   const tool = armed; // alias: narrowing doesn't carry into closures (TS7)
   if (hit.kind === 'go') {
-    tryGo();
+    // the plinth is GO only when no tool is armed: a tap that places or wires
+    // a prop near it must not launch the show instead
+    if (tool === null) tryGo();
     return;
   }
   if (hit.kind === 'link') {

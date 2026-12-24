@@ -588,6 +588,8 @@ export function buildFieldUi(hooks: FieldUiHooks): FieldUiHandle {
   sel.id = 'fsel';
   sel.hidden = true;
   const selHead = el('header');
+  const selNote = el('div', 'note');
+  selNote.style.cssText = 'padding:6px 10px 0';
   const selBody = el('div', 'body');
   const wire = el<HTMLButtonElement>('button', 'btn-steel');
   wire.type = 'button';
@@ -605,7 +607,7 @@ export function buildFieldUi(hooks: FieldUiHooks): FieldUiHandle {
   pull.textContent = 'Pull prop';
   pull.addEventListener('click', () => hooks.onPull());
   selBody.append(wire, unseat, pull);
-  sel.append(selHead, selBody);
+  sel.append(selHead, selNote, selBody);
 
   const seg = el('div');
   seg.id = 'fseg';
@@ -749,6 +751,17 @@ export function buildFieldUi(hooks: FieldUiHooks): FieldUiHandle {
       selHead.textContent = kindLabel + ' #' + selected.id + (selected.kind === 'lantern' ? '' : ' · ' + selected.caliber + '"');
       unseat.disabled = selected.shellIds.length === 0;
       unseat.style.opacity = selected.shellIds.length === 0 ? '.4' : '1';
+      // the card says what the prop is for in the chain — the lantern's role
+      // was the one thing nobody could guess
+      if (selected.kind === 'lantern') {
+        selNote.textContent = 'Ignition — the chain lights from here. Wire → the first rack or stake.';
+      } else if (!chain.some((l) => l.from === selected.id || l.to === selected.id)) {
+        selNote.textContent = 'No fuse touches this prop — the chain must reach it from a lantern.';
+      } else if (selected.shellIds.length === 0) {
+        selNote.textContent = 'Empty holder — seat a shell from the tray below.';
+      } else {
+        selNote.textContent = 'Seated shells burst when the flame arrives.';
+      }
     }
 
     // segment card
