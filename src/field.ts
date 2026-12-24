@@ -26,6 +26,7 @@ export interface FieldHandle {
   selectLink(index: number | null): void;
   setGhost(obj: THREE.Object3D | null): void;
   setWire(from: { x: number; z: number } | null, to: { x: number; z: number } | null): void;
+  setNight(on: boolean): void;
   makeRackGhost(caliber: Caliber): THREE.Object3D;
   makeStakeGhost(caliber: Caliber): THREE.Object3D;
   makeLanternGhost(): THREE.Object3D;
@@ -454,6 +455,14 @@ export function buildField(scene: THREE.Scene, dom: HTMLElement): FieldHandle {
   goRoot.position.set(3.5, 0, 3.5);
   group.add(goRoot);
 
+  // night for the show: dim the dusk rig, keep the lantern and village warm
+  function setNight(on: boolean): void {
+    hemi.intensity = on ? 0.12 : 0.35;
+    dusk.intensity = on ? 0.5 : 1.5;
+    (sun.material as THREE.SpriteMaterial).opacity = on ? 0.25 : 0.85;
+    (village.material as THREE.PointsMaterial).opacity = on ? 1 : 0.9;
+  }
+
   // -- raycast ----------------------------------------------------------------------------
   const raycaster = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
@@ -534,6 +543,7 @@ export function buildField(scene: THREE.Scene, dom: HTMLElement): FieldHandle {
     selectLink,
     setGhost,
     setWire,
+    setNight,
     makeRackGhost: (caliber: Caliber) =>
       buildPropMesh({ id: -1, kind: 'rack', caliber, x: 0, z: 0, shellIds: [] }, [], true),
     makeStakeGhost: (caliber: Caliber) =>

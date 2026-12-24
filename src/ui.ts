@@ -22,6 +22,8 @@ export interface UiHooks {
   onPowder(g: number): void;
   onFuse(color: FuseColor, ft: number): void;
   onPattern(p: PatternId): void;
+  onCharge(on: boolean): void;
+  onClay(on: boolean): void;
   onJar(zone: number, color: string): void;
   onShelve(name: string): void;
   onUndo(): void;
@@ -247,6 +249,34 @@ export function buildUi(hooks: UiHooks): UiHandle {
   patSel.addEventListener('change', () => hooks.onPattern(patSel.value as PatternId));
   rPat.append(lPat, patSel);
 
+  // finishing: the two powders that decide whether the show sings or thuds
+  const rFin = el('div', 'row');
+  const lFin = el('label');
+  lFin.textContent = 'Finishing';
+  const finSeg = el('div', 'seg');
+  const chargeBtn = el<HTMLButtonElement>('button');
+  chargeBtn.type = 'button';
+  chargeBtn.textContent = 'Bursting charge';
+  chargeBtn.title = 'The flash powder heart at the star line — without it the shell is a dud';
+  chargeBtn.setAttribute('aria-pressed', 'false');
+  chargeBtn.addEventListener('click', () => {
+    chargeOn = !chargeOn;
+    hooks.onCharge(chargeOn);
+  });
+  const clayBtn = el<HTMLButtonElement>('button');
+  clayBtn.type = 'button';
+  clayBtn.textContent = 'Clay base';
+  clayBtn.title = 'Holds the burst pressure in — without it the break is weak and low';
+  clayBtn.setAttribute('aria-pressed', 'false');
+  clayBtn.addEventListener('click', () => {
+    clayOn = !clayOn;
+    hooks.onClay(clayOn);
+  });
+  finSeg.append(chargeBtn, clayBtn);
+  const finNote = el('div', 'note');
+  finNote.textContent = 'no charge = dud · no clay = weak break';
+  rFin.append(lFin, finSeg, finNote);
+
   // star zones + metal jars: pick a zone, then a jar tints it (colors per zone)
   const rZone = el('div', 'row');
   const lZone = el('label');
@@ -306,7 +336,7 @@ export function buildUi(hooks: UiHooks): UiHandle {
   strip.addEventListener('click', () => hooks.onStrip());
   btnRow.append(undo, shelve, strip);
 
-  body.append(rCal, rPow, rFuse, rPat, rZone, rName, rTags, btnRow);
+  body.append(rCal, rPow, rFuse, rPat, rFin, rZone, rName, rTags, btnRow);
   insp.append(head, body);
 
   // wood tool strip
@@ -336,6 +366,8 @@ export function buildUi(hooks: UiHooks): UiHandle {
 
   let fuseColor: FuseColor = 'yellow';
   let selectedZone = 0;
+  let chargeOn = false;
+  let clayOn = false;
   let lastSpec: ShellSpec | null = null;
 
   /** Zone chips + jar outlines; re-run when the pattern or selection changes. */
@@ -376,6 +408,10 @@ export function buildUi(hooks: UiHooks): UiHandle {
     fuseLcd.textContent = fuseSeconds(spec.fuseColor, spec.fuseFt).toFixed(1) + ' s';
     fuseNote.textContent = FUSE_LABEL[spec.fuseColor];
     patSel.value = spec.pattern;
+    chargeOn = spec.burstCharge;
+    clayOn = spec.hasClay;
+    chargeBtn.setAttribute('aria-pressed', String(chargeOn));
+    clayBtn.setAttribute('aria-pressed', String(clayOn));
     renderZones(spec);
     tags.textContent = '';
     const t = specTags(spec);

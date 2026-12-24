@@ -4,6 +4,8 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildBench, type BenchHandle } from './bench';
 import { buildField, type FieldHandle } from './field';
+import { startShow, type ShowHandle } from './show';
+import { wakeAudio } from './audio';
 import { buildUi, buildFieldUi, type FieldTool, type UiHandle } from './ui';
 import {
   defaultSpec,
@@ -51,6 +53,8 @@ const state = {
 let working: ShellSpec = defaultSpec(1, 6);
 const undoStack: ShellSpec[] = [];
 let selectedLink: number | null = null;
+let show: ShowHandle | null = null;
+let capTimer = 0;
 
 // -- bench ------------------------------------------------------------------------------
 restore(); // hash or localStorage wins over the blank bench
@@ -79,6 +83,8 @@ const ui: UiHandle = buildUi({
   onPowder: (g: number) => applyWorking({ powderG: g }),
   onFuse: (color: FuseColor, ft: number) => applyWorking({ fuseColor: color, fuseFt: ft }),
   onPattern: (p: PatternId) => applyWorking({ pattern: p }),
+  onCharge: (on: boolean) => applyWorking({ burstCharge: on }),
+  onClay: (on: boolean) => applyWorking({ hasClay: on }),
   onJar: (zone: number, color: string) => {
     const zc = working.zoneColors.slice();
     const zones = PATTERNS[working.pattern].zones;
@@ -196,12 +202,31 @@ let armed: FieldTool | null = null;
 let selectedProp: number | null = null;
 
 function setPhase(p: 'bench' | 'field' | 'show'): void {
+  const prev = state.phase;
   state.phase = p;
+  if (prev === 'show' && p !== 'show' && show !== null) {
+    show.dispose();
+    show = null;
+    field.setNight(false);
+  }
   bench.group.visible = p === 'bench';
   field.group.visible = p !== 'bench';
   ui.root.style.display = p === 'bench' ? '' : 'none';
   fieldUi.root.style.display = p === 'field' ? '' : 'none';
   showcap.style.display = p === 'show' ? 'block' : 'none';
+  window.clearTimeout(capTimer);
+  if (p === 'show') {
+    wakeAudio();
+    field.setNight(true);
+    const plan = solveChain(state.props, state.chain, state.shells);
+    show = startShow(scene, renderer, plan, state.props, state.shells, state.chain, () => {
+      setPhase('field');
+      fieldToast('the snow settles — build another?');
+    });
+    capTimer = window.setTimeout(() => {
+      showcap.style.display = 'none';
+    }, 3200);
+  }
   bench.controls.enabled = p === 'bench';
   field.controls.enabled = p === 'field';
   field.controls.autoRotate = p === 'show';
@@ -261,7 +286,7 @@ showcap.style.cssText =
   'position:fixed;left:50%;top:38%;transform:translate(-50%,-50%);display:none;pointer-events:none;' +
   'background:linear-gradient(180deg,#1a1e18,#242a20);border:1px solid #0c0e0a;border-radius:8px;' +
   'box-shadow:inset 0 2px 6px rgba(0,0,0,.8);color:#9fe870;text-shadow:0 0 6px rgba(120,255,120,.5);' +
-  'font:700 16px/1.3 Menlo,Monaco,monospace;padding:14px 22px;text-align:center';
+  'font:700 16px/1.3 Menlo,Monaco,monospace;padding:14px 22px;text-align:center;white-space:pre-line';
 showcap.textContent = 'The chain is lit.\nStep back…';
 document.body.append(showcap);
 
@@ -486,6 +511,11 @@ function resize(): void {
   field.camera.aspect = w / h;
   field.camera.fov = w / h < 0.9 ? 60 : 45;
   field.camera.updateProjectionMatrix();
+  if (show !== null) {
+    show.camera.aspect = w / h;
+    show.camera.fov = w / h < 0.9 ? 60 : 45;
+    show.camera.updateProjectionMatrix();
+  }
 }
 const ro = new ResizeObserver(resize);
 ro.observe(renderer.domElement);
@@ -502,6 +532,7 @@ bench.apply = (s: ShellSpec) => {
 };
 
 // -- loop -------------------------------------------------------------------------------
+setPhase('bench'); // boot into a known chrome state: both chromes exist in the DOM at load
 const clock = new THREE.Clock();
 function frame(): void {
   try {
@@ -509,6 +540,9 @@ function frame(): void {
     if (state.phase === 'bench') {
       bench.controls.update();
       renderer.render(scene, bench.controls.object as THREE.PerspectiveCamera);
+    } else if (state.phase === 'show' && show !== null) {
+      show.update(dt);
+      renderer.render(scene, show.camera);
     } else {
       field.controls.update();
       field.update(dt);
@@ -554,6 +588,12 @@ requestAnimationFrame(frame);
     refreshFieldUi();
   },
   armedTool: () => armed,
+  showT: () => (show === null ? -1 : show.time()),
+  showBursts: () => (show === null ? -1 : show.bursts()),
+  showDbg: () => (show === null ? null : show.dbg()),
+  showShots: () => (show === null ? null : show.shots()),
+  showFreeze: (on: boolean) => show?.freeze(on),
+  showAlive: () => (show === null ? -1 : show.alive()),
   select: (id: number | null) => {
     selectedProp = id;
     field.select(id);
