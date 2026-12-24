@@ -202,27 +202,35 @@ let armed: FieldTool | null = null;
 let selectedProp: number | null = null;
 
 function setPhase(p: 'bench' | 'field' | 'show'): void {
-  const prev = state.phase;
   state.phase = p;
-  if (prev === 'show' && p !== 'show' && show !== null) {
+  // every transition leaves the show, including show -> show ("run it again"):
+  // dispose first or the old particle pools stay in the scene
+  if (show !== null) {
     show.dispose();
     show = null;
-    field.setNight(false);
   }
+  field.setNight(p === 'show');
   bench.group.visible = p === 'bench';
   field.group.visible = p !== 'bench';
   ui.root.style.display = p === 'bench' ? '' : 'none';
   fieldUi.root.style.display = p === 'field' ? '' : 'none';
   showcap.style.display = p === 'show' ? 'block' : 'none';
+  cineTop.style.opacity = p === 'show' ? '1' : '0';
+  cineBot.style.opacity = p === 'show' ? '1' : '0';
+  cineLeave.style.display = p === 'show' ? '' : 'none';
+  showend.style.display = 'none';
+  if (p !== 'show') fadeShow(0, 0.6); // never leave the black fade over the field
   window.clearTimeout(capTimer);
+  window.clearTimeout(endTimer);
   if (p === 'show') {
     wakeAudio();
-    field.setNight(true);
     const plan = solveChain(state.props, state.chain, state.shells);
-    show = startShow(scene, renderer, plan, state.props, state.shells, state.chain, () => {
-      setPhase('field');
-      fieldToast('the snow settles — build another?');
-    });
+    // fade up from black: kill the transition for the jump, then ease out
+    cineFade.style.transition = 'none';
+    cineFade.style.opacity = '1';
+    void cineFade.offsetWidth;
+    fadeShow(0, 1.1);
+    show = startShow(scene, renderer, plan, state.props, state.shells, state.chain, onShowEnd);
     capTimer = window.setTimeout(() => {
       showcap.style.display = 'none';
     }, 3200);
@@ -289,6 +297,90 @@ showcap.style.cssText =
   'font:700 16px/1.3 Menlo,Monaco,monospace;padding:14px 22px;text-align:center;white-space:pre-line';
 showcap.textContent = 'The chain is lit.\nStep back…';
 document.body.append(showcap);
+
+// -- cinema chrome: letterbox, fade, leave hatch, end card --------------------------------
+const cineTop = document.createElement('div');
+const cineBot = document.createElement('div');
+cineTop.id = 'cinetop';
+cineBot.id = 'cinebot';
+for (const [el, top] of [[cineTop, true], [cineBot, false]] as const) {
+  el.style.cssText =
+    'position:fixed;left:0;right:0;height:7vh;background:#050607;opacity:0;pointer-events:none;' +
+    'transition:opacity .7s ease;z-index:30;' + (top ? 'top:0' : 'bottom:0');
+  document.body.append(el);
+}
+const cineFade = document.createElement('div');
+cineFade.id = 'cinefade';
+cineFade.style.cssText =
+  'position:fixed;inset:0;background:#050607;opacity:0;pointer-events:none;z-index:31;transition:opacity 1.1s ease';
+document.body.append(cineFade);
+const cineLeave = document.createElement('button');
+cineLeave.type = 'button';
+cineLeave.style.cssText =
+  'position:fixed;left:12px;bottom:12px;z-index:32;display:none;min-height:40px;padding:0 14px;cursor:pointer;' +
+  'border:1px solid #8a9096;border-radius:8px;background:linear-gradient(180deg,#f4f6f8,#c9ced4);' +
+  'box-shadow:0 1px 2px rgba(0,0,0,.25),0 4px 10px rgba(0,0,0,.18);color:#33383d;font:600 12px/1 Helvetica,Arial,sans-serif';
+cineLeave.textContent = '← back to field';
+cineLeave.addEventListener('click', () => setPhase('field'));
+document.body.append(cineLeave);
+const showend = document.createElement('div');
+showend.id = 'showend';
+showend.style.cssText =
+  'position:fixed;inset:0;z-index:40;display:none;align-items:center;justify-content:center;background:rgba(5,6,7,.78)';
+const showendCard = document.createElement('div');
+showendCard.style.cssText =
+  'width:min(420px,86vw);border-radius:10px;overflow:hidden;border:1px solid #2e2013;' +
+  'box-shadow:0 12px 40px rgba(0,0,0,.6)';
+showendCard.innerHTML =
+  '<div style="background:radial-gradient(130% 130% at 30% 18%,#7a5232,#5f3f26 55%,#46301d);padding:14px 16px;' +
+  'border-bottom:1px solid #2e2013;text-align:center">' +
+  '<span style="display:inline-block;background:linear-gradient(180deg,#f2dc94,#d9b45e 45%,#b98f3e 55%,#dcb96a);' +
+  'border:1px solid #7a5f26;border-radius:4px;padding:7px 14px;color:#57431a;text-shadow:0 1px 0 rgba(255,240,200,.55);' +
+  'font:700 14px/1 Helvetica,Arial,sans-serif;letter-spacing:.08em;text-transform:uppercase">Dancing lights</span></div>' +
+  '<div style="background:linear-gradient(180deg,#f4f6f8,#c9ced4);padding:14px 16px;display:flex;flex-direction:column;gap:10px">' +
+  '<div id="showstats" style="background:#1a1e18;border:1px solid #0c0e0a;border-radius:6px;padding:10px 12px;' +
+  'color:#9fe870;text-shadow:0 0 6px rgba(120,255,120,.5);font:700 13px/1.5 Menlo,Monaco,monospace;text-align:center"></div>' +
+  '<div style="display:flex;gap:8px">' +
+  '<button type="button" id="showagain" style="flex:1.2;min-height:44px;border:1px solid #8a9096;border-radius:8px;' +
+  'background:linear-gradient(180deg,#f4f6f8,#c9ced4);box-shadow:0 1px 2px rgba(0,0,0,.25);color:#33383d;' +
+  'font:700 12px/1 Helvetica,Arial,sans-serif;cursor:pointer">Run it again</button>' +
+  '<button type="button" id="showfield" style="flex:1;min-height:44px;border:1px solid #8a9096;border-radius:8px;' +
+  'background:linear-gradient(180deg,#f4f6f8,#c9ced4);box-shadow:0 1px 2px rgba(0,0,0,.25);color:#33383d;' +
+  'font:700 12px/1 Helvetica,Arial,sans-serif;cursor:pointer">Back to the field</button>' +
+  '</div></div>';
+showend.append(showendCard);
+document.body.append(showend);
+showend.querySelector('#showagain')?.addEventListener('click', () => setPhase('show'));
+showend.querySelector('#showfield')?.addEventListener('click', () => {
+  setPhase('field');
+  fieldToast('the snow settles — build another?');
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && state.phase === 'show') setPhase('field');
+});
+let endTimer = 0;
+function fadeShow(to: number, secs: number): void {
+  cineFade.style.transition = `opacity ${secs}s ease`;
+  cineFade.style.opacity = String(to);
+}
+function onShowEnd(): void {
+  fadeShow(1, 0.9);
+  endTimer = window.setTimeout(() => {
+    cineTop.style.opacity = '0';
+    cineBot.style.opacity = '0';
+    cineLeave.style.display = 'none';
+    const plan = solveChain(state.props, state.chain, state.shells);
+    const lit = plan.order.filter((id) => {
+      const p = state.props.find((q) => q.id === id);
+      return p !== undefined && p.shellIds.length > 0;
+    }).length;
+    const stats = showend.querySelector('#showstats');
+    if (stats !== null) {
+      stats.textContent = `${lit} shell${lit === 1 ? '' : 's'} in the sky · ${Math.round(plan.total)} s of dusk · ${state.chain.length} cut${state.chain.length === 1 ? '' : 's'} of fuse`;
+    }
+    showend.style.display = 'flex';
+  }, 950);
+}
 
 function serialize(): string {
   return btoa(
@@ -541,6 +633,7 @@ function frame(): void {
       bench.controls.update();
       renderer.render(scene, bench.controls.object as THREE.PerspectiveCamera);
     } else if (state.phase === 'show' && show !== null) {
+      field.update(dt); // snow keeps falling behind the show camera
       show.update(dt);
       renderer.render(scene, show.camera);
     } else {
