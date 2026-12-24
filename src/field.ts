@@ -4,11 +4,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { softSprite } from './materials';
-import type { Caliber, PropSpec, ShellSpec } from './state';
+import { linkSeconds, type Caliber, type FuseColor, type FuseLink, type PropSpec, type ShellSpec } from './state';
 
 export interface FieldHit {
-  kind: 'ground' | 'prop';
+  kind: 'ground' | 'prop' | 'link' | 'go';
   propId: number | null;
+  linkIndex: number | null;
   x: number;
   z: number;
 }
@@ -20,10 +21,14 @@ export interface FieldHandle {
   update(dt: number): void;
   raycast(cx: number, cy: number, canvas: HTMLCanvasElement): FieldHit | null;
   syncProps(props: PropSpec[], shells: ShellSpec[]): void;
+  syncChain(props: PropSpec[], chain: FuseLink[]): void;
   select(id: number | null): void;
+  selectLink(index: number | null): void;
   setGhost(obj: THREE.Object3D | null): void;
+  setWire(from: { x: number; z: number } | null, to: { x: number; z: number } | null): void;
   makeRackGhost(caliber: Caliber): THREE.Object3D;
   makeStakeGhost(caliber: Caliber): THREE.Object3D;
+  makeLanternGhost(): THREE.Object3D;
   makeShellGhost(shell: ShellSpec): THREE.Object3D;
 }
 
@@ -77,6 +82,31 @@ function buildPropMesh(p: PropSpec, shells: ShellSpec[], ghost: boolean): THREE.
       ball.castShadow = !ghost;
       g.add(ball);
     });
+  } else if (p.kind === 'lantern') {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.7, 8), mat(M.wood));
+    post.position.y = 0.35;
+    g.add(post);
+    const glass = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.2, 0.16),
+      new THREE.MeshStandardMaterial({
+        color: 0xffc46a,
+        emissive: 0xff9a3a,
+        emissiveIntensity: ghost ? 0.4 : 2.2,
+        roughness: 0.4,
+        transparent: ghost,
+        opacity: ghost ? 0.45 : 1,
+      }),
+    );
+    glass.position.y = 0.8;
+    g.add(glass);
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.1, 4), mat(M.steel));
+    cap.position.y = 0.95;
+    g.add(cap);
+    if (!ghost) {
+      const flame = new THREE.PointLight(0xffa040, 1.2, 3, 2);
+      flame.position.set(0, 0.8, 0);
+      g.add(flame);
+    }
   } else {
     const post = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.045, 0.55, 10), mat(M.wood));
     post.position.y = 0.275;
@@ -320,6 +350,110 @@ export function buildField(scene: THREE.Scene, dom: HTMLElement): FieldHandle {
     if (obj) ghostRoot.add(obj);
   }
 
+  // -- fuse segments, wire ghost, GO plinth ---------------------------------------------
+  const FUSE_HEX: Record<FuseColor, number> = { green: 0x2e8b3a, yellow: 0xd8b62a, pink: 0xc24a3a };
+  const segRoot = new THREE.Group();
+  group.add(segRoot);
+  let lastChain: FuseLink[] = [];
+  const segRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.12, 0.02, 8, 20),
+    new THREE.MeshBasicMaterial({ color: 0xffc400, toneMapped: false }),
+  );
+  segRing.rotation.x = Math.PI / 2;
+  segRing.visible = false;
+  group.add(segRing);
+
+  function syncChain(props: PropSpec[], chain: FuseLink[]): void {
+    lastChain = chain;
+    segRoot.clear();
+    segMids.length = 0;
+    chain.forEach((l, i) => {
+      const a = props.find((p) => p.id === l.from);
+      const b = props.find((p) => p.id === l.to);
+      if (!a || !b) return;
+      segMids.push([(a.x + b.x) / 2, (a.z + b.z) / 2]);
+      const ay = a.kind === 'lantern' ? 0.8 : 0.35;
+      const by = b.kind === 'lantern' ? 0.8 : 0.35;
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(a.x, ay, a.z),
+        new THREE.Vector3((a.x + b.x) / 2, 0.06, (a.z + b.z) / 2),
+        new THREE.Vector3(b.x, by, b.z),
+      ]);
+      const tube = new THREE.Mesh(
+        new THREE.TubeGeometry(curve, 16, 0.02, 6),
+        new THREE.MeshStandardMaterial({ color: FUSE_HEX[l.color], roughness: 0.8 }),
+      );
+      tube.userData.linkIndex = i;
+      tube.userData.segTube = true; // tubes pass through taps; the seconds tag is the handle
+      segRoot.add(tube);
+      const c = document.createElement('canvas');
+      c.width = 128;
+      c.height = 48;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = 'rgba(12,14,10,.85)';
+        ctx.fillRect(0, 0, 128, 48);
+        ctx.strokeStyle = '#9fe870';
+        ctx.strokeRect(1, 1, 126, 46);
+        ctx.fillStyle = '#9fe870';
+        ctx.font = '700 22px Menlo, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(linkSeconds(l).toFixed(1) + 's', 64, 32);
+      }
+      const t = new THREE.CanvasTexture(c);
+      t.colorSpace = THREE.SRGBColorSpace;
+      const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, transparent: true, toneMapped: false, depthWrite: false }));
+      tag.position.set((a.x + b.x) / 2, 0.3, (a.z + b.z) / 2);
+      tag.scale.set(0.24, 0.09, 1);
+      tag.userData.linkIndex = i;
+      tag.raycast = (): void => {}; // the seconds tag is a readout, not a handle: timeline bars edit segments
+      segRoot.add(tag);
+    });
+  }
+
+  const segMids: Array<[number, number]> = [];
+  function selectLink(index: number | null): void {
+    segRing.visible = index !== null && index >= 0 && index < segMids.length;
+    if (!segRing.visible) return;
+    const m = segMids[index ?? 0];
+    if (m) segRing.position.set(m[0], 0.12, m[1]);
+  }
+
+  const wireGeo = new THREE.BufferGeometry();
+  wireGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+  const wireLine = new THREE.Line(wireGeo, new THREE.LineBasicMaterial({ color: 0xffc400, toneMapped: false }));
+  wireLine.visible = false;
+  wireLine.frustumCulled = false;
+  group.add(wireLine);
+  function setWire(from: { x: number; z: number } | null, to: { x: number; z: number } | null): void {
+    if (from === null || to === null) {
+      wireLine.visible = false;
+      return;
+    }
+    wireLine.visible = true;
+    const pos = wireGeo.getAttribute('position');
+    pos.setXYZ(0, from.x, 0.4, from.z);
+    pos.setXYZ(1, to.x, 0.06, to.z);
+    pos.needsUpdate = true;
+    wireGeo.computeBoundingSphere();
+  }
+
+  // GO plinth: the diegetic red glass button on a wooden box
+  const goRoot = new THREE.Group();
+  const ped = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.4), M.wood);
+  ped.position.y = 0.25;
+  ped.castShadow = true;
+  goRoot.add(ped);
+  const goBtn = new THREE.Mesh(
+    new THREE.SphereGeometry(0.09, 16, 12),
+    new THREE.MeshStandardMaterial({ color: 0xd95a4a, emissive: 0x8e2a20, emissiveIntensity: 0.6, roughness: 0.25 }),
+  );
+  goBtn.position.y = 0.53;
+  goBtn.userData.goButton = true;
+  goRoot.add(goBtn);
+  goRoot.position.set(3.5, 0, 3.5);
+  group.add(goRoot);
+
   // -- raycast ----------------------------------------------------------------------------
   const raycaster = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
@@ -327,15 +461,30 @@ export function buildField(scene: THREE.Scene, dom: HTMLElement): FieldHandle {
     const rect = canvas.getBoundingClientRect();
     ndc.set(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
     camera.updateMatrixWorld(); // a tap can arrive before the first field frame; never ray a stale matrix
+    group.updateMatrixWorld(true); // same for props/segs added since the last render
     raycaster.setFromCamera(ndc, camera);
-    const hits = raycaster.intersectObjects([propRoot, ground], true);
+    const hits = raycaster.intersectObjects([propRoot, segRoot, goRoot, ground], true);
     for (const h of hits) {
       let o: THREE.Object3D | null = h.object;
-      while (o !== null && o.userData.propId === undefined) o = o.parent;
-      if (o !== null && o.userData.propId !== undefined) {
-        return { kind: 'prop', propId: o.userData.propId as number, x: h.point.x, z: h.point.z };
+      let skip = false;
+      while (o !== null) {
+        if (o.userData.segTube === true) {
+          skip = true;
+          break;
+        }
+        if (o.userData.linkIndex !== undefined) {
+          return { kind: 'link', linkIndex: o.userData.linkIndex as number, propId: null, x: h.point.x, z: h.point.z };
+        }
+        if (o.userData.goButton !== undefined) {
+          return { kind: 'go', propId: null, linkIndex: null, x: h.point.x, z: h.point.z };
+        }
+        if (o.userData.propId !== undefined) {
+          return { kind: 'prop', propId: o.userData.propId as number, linkIndex: null, x: h.point.x, z: h.point.z };
+        }
+        o = o.parent;
       }
-      if (h.object === ground) return { kind: 'ground', propId: null, x: h.point.x, z: h.point.z };
+      if (skip) continue;
+      if (h.object === ground) return { kind: 'ground', propId: null, linkIndex: null, x: h.point.x, z: h.point.z };
     }
     return null;
   }
@@ -380,12 +529,16 @@ export function buildField(scene: THREE.Scene, dom: HTMLElement): FieldHandle {
     update,
     raycast,
     syncProps,
+    syncChain,
     select,
+    selectLink,
     setGhost,
+    setWire,
     makeRackGhost: (caliber: Caliber) =>
       buildPropMesh({ id: -1, kind: 'rack', caliber, x: 0, z: 0, shellIds: [] }, [], true),
     makeStakeGhost: (caliber: Caliber) =>
       buildPropMesh({ id: -1, kind: 'stake', caliber, x: 0, z: 0, shellIds: [] }, [], true),
+    makeLanternGhost: () => buildPropMesh({ id: -1, kind: 'lantern', caliber: 4, x: 0, z: 0, shellIds: [] }, [], true),
     makeShellGhost: (shell: ShellSpec) => {
       const g = new THREE.Group();
       const ball = new THREE.Mesh(

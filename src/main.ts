@@ -7,11 +7,16 @@ import { buildField, type FieldHandle } from './field';
 import { buildUi, buildFieldUi, type FieldTool, type UiHandle } from './ui';
 import {
   defaultSpec,
+  evenOutChain,
+  finaleChain,
   PATTERNS,
   seatedIds,
+  solveChain,
   type Caliber,
   type FuseColor,
+  type FuseLink,
   type PatternId,
+  type PropSpec,
   type ShellSpec,
 } from './state';
 
@@ -38,14 +43,17 @@ pmrem.dispose();
 const state = {
   phase: 'bench' as 'bench' | 'field' | 'show',
   shells: [] as ShellSpec[], // the ready shelf = the field's inventory
-  props: [] as Array<{ id: number; kind: 'rack' | 'stake'; caliber: Caliber; x: number; z: number; shellIds: number[] }>,
+  props: [] as Array<{ id: number; kind: 'rack' | 'stake' | 'lantern'; caliber: Caliber; x: number; z: number; shellIds: number[] }>,
+  chain: [] as FuseLink[],
   nextId: 2, // id 1 is the working shell on the bench
   nextPropId: 1,
 };
 let working: ShellSpec = defaultSpec(1, 6);
 const undoStack: ShellSpec[] = [];
+let selectedLink: number | null = null;
 
 // -- bench ------------------------------------------------------------------------------
+restore(); // hash or localStorage wins over the blank bench
 const bench: BenchHandle = buildBench(scene, renderer.domElement);
 bench.apply(working);
 bench.syncShelf(state.shells);
@@ -53,6 +61,7 @@ bench.syncShelf(state.shells);
 // -- field ------------------------------------------------------------------------------
 const field: FieldHandle = buildField(scene, renderer.domElement);
 field.syncProps(state.props, state.shells);
+field.syncChain(state.props, state.chain);
 field.group.visible = false;
 
 // -- ui ---------------------------------------------------------------------------------
@@ -106,6 +115,7 @@ const fieldUi = buildFieldUi({
   onBench: () => setPhase('bench'),
   onTool: (t) => {
     armed = t;
+    if (t === null || t.kind !== 'wire') field.setWire(null, null);
     refreshFieldUi();
   },
   onUnseat: () => {
@@ -114,12 +124,71 @@ const fieldUi = buildFieldUi({
     syncField();
   },
   onPull: () => {
-    state.props = state.props.filter((q) => q.id !== selectedProp);
+    const id = selectedProp;
+    state.props = state.props.filter((q) => q.id !== id);
+    state.chain = state.chain.filter((l) => l.from !== id && l.to !== id);
     selectedProp = null;
+    selectedLink = null;
     field.select(null);
+    field.selectLink(null);
     syncField();
   },
-  onGo: () => fieldToast('string the fuses first — round 4'),
+  onGo: () => tryGo(),
+  onWire: (from: number) => {
+    armed = { kind: 'wire', from };
+    selectedProp = null;
+    field.select(null);
+    refreshFieldUi();
+  },
+  onBar: (propId: number) => {
+    const idx = state.chain.findIndex((l) => l.to === propId);
+    selectedLink = idx >= 0 ? idx : null;
+    selectedProp = null;
+    field.select(null);
+    field.selectLink(selectedLink);
+    syncField();
+  },
+  onSegColor: (c: FuseColor) => {
+    const l = selectedLink !== null ? state.chain[selectedLink] : undefined;
+    if (l === undefined) return;
+    l.color = c;
+    syncField();
+  },
+  onSegFt: (ft: number) => {
+    const l = selectedLink !== null ? state.chain[selectedLink] : undefined;
+    if (l === undefined) return;
+    l.ft = ft;
+    syncField();
+  },
+  onSegCut: () => {
+    if (selectedLink === null) return;
+    state.chain.splice(selectedLink, 1);
+    selectedLink = null;
+    field.selectLink(null);
+    syncField();
+  },
+  onEvenOut: () => {
+    state.chain = evenOutChain(state.props, state.chain, state.shells);
+    syncField();
+  },
+  onFinale: () => {
+    state.chain = finaleChain(state.props, state.chain, state.shells);
+    syncField();
+  },
+  onCopyLink: () => {
+    persist();
+    const url = location.href;
+    if (navigator.clipboard !== undefined && navigator.clipboard.writeText !== undefined) {
+      navigator.clipboard
+        .writeText(url)
+        .then(
+          () => fieldToast('show link copied'),
+          () => fieldToast(url),
+        );
+    } else {
+      fieldToast(url);
+    }
+  },
 });
 
 // -- phase switching ---------------------------------------------------------------------
@@ -131,9 +200,12 @@ function setPhase(p: 'bench' | 'field' | 'show'): void {
   bench.group.visible = p === 'bench';
   field.group.visible = p !== 'bench';
   ui.root.style.display = p === 'bench' ? '' : 'none';
-  fieldUi.root.style.display = p === 'bench' ? 'none' : '';
+  fieldUi.root.style.display = p === 'field' ? '' : 'none';
+  showcap.style.display = p === 'show' ? 'block' : 'none';
   bench.controls.enabled = p === 'bench';
   field.controls.enabled = p === 'field';
+  field.controls.autoRotate = p === 'show';
+  field.controls.autoRotateSpeed = 0.5;
   // settle the camera orientation before any input: an identity quaternion would
   // raycast straight down -Z (the phantom (7, -44.5) placement)
   field.controls.update();
@@ -141,21 +213,107 @@ function setPhase(p: 'bench' | 'field' | 'show'): void {
   if (p !== 'bench') {
     armed = null;
     field.setGhost(null);
+    field.setWire(null, null);
     selectedProp = null;
+    selectedLink = null;
     field.select(null);
+    field.selectLink(null);
     syncField();
   }
 }
 
 function syncField(): void {
   field.syncProps(state.props, state.shells);
-  fieldUi.sync(state.shells, seatedIds(state), state.props.find((q) => q.id === selectedProp) ?? null, armed);
+  field.syncChain(state.props, state.chain);
+  const plan = solveChain(state.props, state.chain, state.shells);
+  fieldUi.sync({
+    shelves: state.shells,
+    props: state.props,
+    seated: seatedIds(state),
+    selected: state.props.find((q) => q.id === selectedProp) ?? null,
+    armed,
+    plan,
+    chain: state.chain,
+    selectedLink,
+  });
+  fieldUi.setGoEnabled(plan.order.length > 0);
+  persist();
 }
 function fieldToast(msg: string): void {
   fieldUi.toast(msg);
 }
 function refreshFieldUi(): void {
   syncField();
+}
+function tryGo(): void {
+  const plan = solveChain(state.props, state.chain, state.shells);
+  if (plan.order.length === 0) {
+    fieldToast('nothing is lit — wire a shell to the lantern');
+    return;
+  }
+  setPhase('show');
+}
+
+// -- share link + autosave ---------------------------------------------------------------
+const showcap = document.createElement('div');
+showcap.id = 'showcap';
+showcap.style.cssText =
+  'position:fixed;left:50%;top:38%;transform:translate(-50%,-50%);display:none;pointer-events:none;' +
+  'background:linear-gradient(180deg,#1a1e18,#242a20);border:1px solid #0c0e0a;border-radius:8px;' +
+  'box-shadow:inset 0 2px 6px rgba(0,0,0,.8);color:#9fe870;text-shadow:0 0 6px rgba(120,255,120,.5);' +
+  'font:700 16px/1.3 Menlo,Monaco,monospace;padding:14px 22px;text-align:center';
+showcap.textContent = 'The chain is lit.\nStep back…';
+document.body.append(showcap);
+
+function serialize(): string {
+  return btoa(
+    encodeURIComponent(
+      JSON.stringify({
+        sh: state.shells,
+        pr: state.props,
+        ch: state.chain,
+        w: working,
+        ni: state.nextId,
+        np: state.nextPropId,
+      }),
+    ),
+  );
+}
+let persistTimer = 0;
+function persist(): void {
+  window.clearTimeout(persistTimer);
+  persistTimer = window.setTimeout(() => {
+    const s = serialize();
+    try {
+      localStorage.setItem('d24show', s);
+    } catch {
+      // private mode: the share link still carries the show
+    }
+    history.replaceState(null, '', '#show=' + s);
+  }, 400);
+}
+function restore(): void {
+  const h = new URLSearchParams(location.hash.slice(1));
+  const s = h.get('show') ?? localStorage.getItem('d24show');
+  if (s === null) return;
+  try {
+    const d = JSON.parse(decodeURIComponent(atob(s))) as {
+      sh?: ShellSpec[];
+      pr?: PropSpec[];
+      ch?: FuseLink[];
+      w?: ShellSpec;
+      ni?: number;
+      np?: number;
+    };
+    state.shells = d.sh ?? [];
+    state.props = d.pr ?? [];
+    state.chain = d.ch ?? [];
+    working = d.w ?? defaultSpec(1, 6);
+    state.nextId = d.ni ?? 2;
+    state.nextPropId = d.np ?? 1;
+  } catch {
+    // corrupt link: fall through to the blank bench
+  }
 }
 
 // -- field placement pointers ------------------------------------------------------------
@@ -171,6 +329,18 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   const hit = field.raycast(e.clientX, e.clientY, renderer.domElement);
   if (hit === null) return;
   const tool = armed; // alias: narrowing doesn't carry into closures (TS7)
+  if (hit.kind === 'go') {
+    tryGo();
+    return;
+  }
+  if (hit.kind === 'link') {
+    selectedLink = hit.linkIndex;
+    selectedProp = null;
+    field.select(null);
+    field.selectLink(selectedLink);
+    syncField();
+    return;
+  }
   if (tool === null) {
     // prop hit selects it; a ground tap near a prop selects that prop too
     // (racks and stakes are thin — pixel-perfect taps are not a fair ask)
@@ -179,8 +349,30 @@ renderer.domElement.addEventListener('pointerup', (e) => {
         ? state.props.find((q) => q.id === hit.propId) ?? null
         : state.props.find((q) => Math.hypot(q.x - hit.x, q.z - hit.z) < 0.9) ?? null;
     selectedProp = near === null ? null : near.id;
+    selectedLink = null;
+    field.select(null);
+    field.selectLink(null);
     field.select(selectedProp);
     syncField();
+    return;
+  }
+  if (tool.kind === 'wire') {
+    // drop the wire on another prop: that's a cut of fuse between them.
+    // Ground taps near a prop count too — stakes are thin, pixel-perfect is not a fair ask.
+    let target: number | null = null;
+    if (hit.kind === 'prop' && hit.propId !== null && hit.propId !== tool.from) {
+      target = hit.propId;
+    } else if (hit.kind === 'ground') {
+      const near = state.props.find((q) => Math.hypot(q.x - hit.x, q.z - hit.z) < 0.9 && q.id !== tool.from);
+      if (near !== undefined) target = near.id;
+    }
+    if (target !== null) {
+      state.chain.push({ from: tool.from, to: target, color: 'yellow', ft: 0.25 });
+      selectedLink = state.chain.length - 1;
+      armed = null;
+      field.setWire(null, null);
+      syncField();
+    }
     return;
   }
   const snap = (v: number): number => Math.round(v * 2) / 2;
@@ -189,14 +381,11 @@ renderer.domElement.addEventListener('pointerup', (e) => {
     fieldToast('too far out — set it in the field');
     return;
   }
-  if (new URLSearchParams(window.location.search).has('taplog')) {
-    console.log('TAP', JSON.stringify(hit), 'tool', JSON.stringify(tool));
-  }
-  if (tool.kind === 'rack' || tool.kind === 'stake') {
+  if (tool.kind === 'rack' || tool.kind === 'stake' || tool.kind === 'lantern') {
     state.props.push({
       id: state.nextPropId++,
       kind: tool.kind,
-      caliber: tool.caliber,
+      caliber: tool.kind === 'rack' ? tool.caliber : 4,
       x: snap(hit.x),
       z: snap(hit.z),
       shellIds: [],
@@ -265,12 +454,20 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   const hit = field.raycast(e.clientX, e.clientY, renderer.domElement);
   if (hit === null) return;
   const snap = (v: number): number => Math.round(v * 2) / 2;
+  if (tool.kind === 'wire') {
+    const from = state.props.find((q) => q.id === tool.from);
+    field.setWire(from === undefined ? null : { x: from.x, z: from.z }, { x: hit.x, z: hit.z });
+    return;
+  }
+  field.setWire(null, null);
   const ghost =
     tool.kind === 'rack'
       ? field.makeRackGhost(tool.caliber)
       : tool.kind === 'stake'
-        ? field.makeStakeGhost(tool.caliber)
-        : field.makeShellGhost(state.shells.find((s) => s.id === shellId) ?? defaultSpec(1, 4));
+        ? field.makeStakeGhost(4)
+        : tool.kind === 'lantern'
+          ? field.makeLanternGhost()
+          : field.makeShellGhost(state.shells.find((s) => s.id === shellId) ?? defaultSpec(1, 4));
   ghost.position.set(snap(hit.x), 0, snap(hit.z));
   field.setGhost(ghost);
 });
@@ -348,6 +545,10 @@ requestAnimationFrame(frame);
   field,
   fieldUi,
   setPhase,
+  chain: () => state.chain,
+  plan: () => solveChain(state.props, state.chain, state.shells),
+  tryGo,
+  sel: () => ({ prop: selectedProp, link: selectedLink, armed }),
   arm: (t: FieldTool | null) => {
     armed = t;
     refreshFieldUi();

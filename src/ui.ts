@@ -6,9 +6,12 @@ import {
   PATTERNS,
   POWDER_BAND,
   fuseSeconds,
+  linkSeconds,
   specTags,
   type Caliber,
+  type ChainPlan,
   type FuseColor,
+  type FuseLink,
   type PatternId,
   type PropSpec,
   type ShellSpec,
@@ -399,8 +402,11 @@ export function buildUi(hooks: UiHooks): UiHandle {
 // -- field chrome ------------------------------------------------------------------------
 
 export type FieldTool =
-  | { kind: 'rack' | 'stake'; caliber: Caliber }
-  | { kind: 'shell'; shellId: number };
+  | { kind: 'rack'; caliber: Caliber }
+  | { kind: 'stake' }
+  | { kind: 'lantern' }
+  | { kind: 'shell'; shellId: number }
+  | { kind: 'wire'; from: number };
 
 export interface FieldUiHooks {
   onBench(): void;
@@ -408,11 +414,30 @@ export interface FieldUiHooks {
   onUnseat(): void;
   onPull(): void;
   onGo(): void;
+  onWire(from: number): void;
+  onSegColor(color: FuseColor): void;
+  onSegFt(ft: number): void;
+  onSegCut(): void;
+  onEvenOut(): void;
+  onFinale(): void;
+  onCopyLink(): void;
+  onBar(propId: number): void;
+}
+
+export interface FieldView {
+  shelves: ShellSpec[];
+  props: PropSpec[];
+  seated: Set<number>;
+  selected: PropSpec | null;
+  armed: FieldTool | null;
+  plan: ChainPlan;
+  chain: FuseLink[];
+  selectedLink: number | null;
 }
 
 export interface FieldUiHandle {
   root: HTMLElement;
-  sync(shelves: ShellSpec[], seated: Set<number>, selected: PropSpec | null, armed: FieldTool | null): void;
+  sync(view: FieldView): void;
   toast(msg: string): void;
   setGoEnabled(on: boolean): void;
 }
@@ -447,6 +472,22 @@ const FIELD_CSS = `
   box-shadow:inset 0 2px 6px rgba(0,0,0,.8);color:#9fe870;text-shadow:0 0 6px rgba(120,255,120,.5);
   font:700 12px/1.3 var(--font-readout);padding:8px 14px;opacity:0;transition:opacity .25s;pointer-events:none!important}
 #ftoast.show{opacity:1}
+#ftime{position:absolute;left:0;right:0;bottom:76px;height:52px;display:flex;align-items:center;gap:8px;
+  padding:0 12px;background:var(--tex-wood),var(--tex-noise),var(--grad-wood);
+  border-top:1px solid #241a10;box-shadow:inset 0 1px 0 rgba(255,255,255,.15),0 -2px 8px rgba(0,0,0,.4)}
+#fbars{position:relative;flex:1;height:26px;border-radius:6px;
+  background:linear-gradient(180deg,#9aa0a7,#c3c8cd);box-shadow:inset 0 1px 3px rgba(0,0,0,.5)}
+.fbar{position:absolute;top:3px;bottom:3px;border-radius:3px;border:1px solid rgba(0,0,0,.35)}
+#fseg{position:absolute;right:12px;bottom:136px;width:250px;border-radius:10px;overflow:hidden;
+  background:var(--tex-noise),var(--grad-steel);border:1px solid var(--steel-edge);box-shadow:0 2px 8px rgba(0,0,0,.45)}
+#fseg header{position:relative;background:var(--tex-noise),var(--grad-leather);padding:8px 10px;
+  border-bottom:1px solid var(--leather-edge);color:#f3e9d2;text-shadow:var(--lp-on-dark);
+  font:700 11px/1 var(--font-ui);letter-spacing:.08em;text-transform:uppercase}
+#fseg header::after{content:"";position:absolute;inset:4px;pointer-events:none;border:2px dashed var(--stitch);border-radius:6px;opacity:.9}
+#fseg .body{padding:8px 10px;display:flex;flex-direction:column;gap:8px}
+@media (max-width:760px){
+  #fseg{bottom:136px;right:8px;left:8px;width:auto}
+}
 @media (max-width:760px){
   /* phones: the badge owns the top corner — nav becomes a floating column under it */
   #ftoolbar{top:56px;right:8px;left:auto;height:auto;flex-direction:column;align-items:flex-end;gap:6px;
@@ -476,13 +517,34 @@ export function buildFieldUi(hooks: FieldUiHooks): FieldUiHandle {
   toBench.textContent = '← Bench';
   toBench.style.cssText = 'margin-left:auto;flex:0 0 auto;padding:0 14px';
   toBench.addEventListener('click', () => hooks.onBench());
+  const copy = el<HTMLButtonElement>('button', 'btn-steel');
+  copy.type = 'button';
+  copy.textContent = 'Copy link';
+  copy.style.cssText = 'flex:0 0 auto;padding:0 14px';
+  copy.addEventListener('click', () => hooks.onCopyLink());
   const go = el<HTMLButtonElement>('button', 'btn-steel');
   go.type = 'button';
   go.textContent = 'GO';
   go.style.cssText = 'flex:0 0 auto;padding:0 18px;opacity:.4';
   go.disabled = true;
   go.addEventListener('click', () => hooks.onGo());
-  toolbar.append(plate, phase, toBench, go);
+  toolbar.append(plate, phase, toBench, copy, go);
+
+  // timeline strip: one bar per lit shell, gaps = the fuse chain's rhythm
+  const time = el('div');
+  time.id = 'ftime';
+  const timeLcd = el('div', 'lcd');
+  const timeBars = el('div');
+  timeBars.id = 'fbars';
+  const evenBtn = el<HTMLButtonElement>('button', 'chip');
+  evenBtn.type = 'button';
+  evenBtn.textContent = 'Even out';
+  evenBtn.addEventListener('click', () => hooks.onEvenOut());
+  const finBtn = el<HTMLButtonElement>('button', 'chip');
+  finBtn.type = 'button';
+  finBtn.textContent = 'Finale';
+  finBtn.addEventListener('click', () => hooks.onFinale());
+  time.append(timeLcd, timeBars, evenBtn, finBtn);
 
   const tray = el('div');
   tray.id = 'ftray';
@@ -491,6 +553,13 @@ export function buildFieldUi(hooks: FieldUiHooks): FieldUiHandle {
   sel.hidden = true;
   const selHead = el('header');
   const selBody = el('div', 'body');
+  const wire = el<HTMLButtonElement>('button', 'btn-steel');
+  wire.type = 'button';
+  wire.textContent = 'Wire →';
+  wire.addEventListener('click', () => {
+    const id = sel.dataset.propId ?? '';
+    if (id !== '') hooks.onWire(Number(id));
+  });
   const unseat = el<HTMLButtonElement>('button', 'btn-steel');
   unseat.type = 'button';
   unseat.textContent = 'Unseat';
@@ -499,12 +568,46 @@ export function buildFieldUi(hooks: FieldUiHooks): FieldUiHandle {
   pull.type = 'button';
   pull.textContent = 'Pull prop';
   pull.addEventListener('click', () => hooks.onPull());
-  selBody.append(unseat, pull);
+  selBody.append(wire, unseat, pull);
   sel.append(selHead, selBody);
+
+  const seg = el('div');
+  seg.id = 'fseg';
+  seg.hidden = true;
+  const segHead = el('header');
+  segHead.textContent = 'Fuse segment';
+  const segBody = el('div', 'body');
+  segBody.style.cssText = 'flex-direction:column';
+  const segSeg = el('div', 'seg');
+  const segBtns: Record<string, HTMLButtonElement> = {};
+  for (const c of ['green', 'yellow', 'pink'] as const) {
+    const b = el<HTMLButtonElement>('button');
+    b.type = 'button';
+    b.textContent = c === 'green' ? 'GRN' : c === 'yellow' ? 'YEL' : 'PNK';
+    b.title = FUSE_LABEL[c];
+    b.addEventListener('click', () => hooks.onSegColor(c));
+    segBtns[c] = b;
+    segSeg.append(b);
+  }
+  const segRow = el('div', 'lcdrow');
+  const segSlider = el<HTMLInputElement>('input');
+  segSlider.type = 'range';
+  segSlider.min = '0.05';
+  segSlider.max = '1.5';
+  segSlider.step = '0.05';
+  const segLcd = el('div', 'lcd');
+  segSlider.addEventListener('input', () => hooks.onSegFt(Number(segSlider.value)));
+  segRow.append(segSlider, segLcd);
+  const cut = el<HTMLButtonElement>('button', 'btn-steel');
+  cut.type = 'button';
+  cut.textContent = 'Cut link';
+  cut.addEventListener('click', () => hooks.onSegCut());
+  segBody.append(segSeg, segRow, cut);
+  seg.append(segHead, segBody);
 
   const toast = el('div');
   toast.id = 'ftoast';
-  root.append(toolbar, tray, sel, toast);
+  root.append(toolbar, time, tray, sel, seg, toast);
   document.body.append(root);
 
   let toastTimer = 0;
@@ -517,34 +620,38 @@ export function buildFieldUi(hooks: FieldUiHooks): FieldUiHandle {
 
   function toolPressed(t: FieldTool | null, armed: FieldTool | null): boolean {
     if (t === null || armed === null) return false;
-    if (t.kind === 'shell' || armed.kind === 'shell') {
-      return t.kind === 'shell' && armed.kind === 'shell' && t.shellId === armed.shellId;
-    }
-    return t.kind === armed.kind && t.caliber === armed.caliber;
+    if (t.kind === 'rack') return armed.kind === 'rack' && t.caliber === armed.caliber;
+    if (t.kind === 'shell') return armed.kind === 'shell' && t.shellId === armed.shellId;
+    if (t.kind === 'wire') return armed.kind === 'wire' && t.from === armed.from;
+    return true;
   }
 
-  function sync(shelves: ShellSpec[], seated: Set<number>, selected: PropSpec | null, armed: FieldTool | null): void {
+  function sync(view: FieldView): void {
+    const { shelves, seated, selected, armed, plan, chain, selectedLink, props } = view;
     tray.textContent = '';
     const tools: FieldTool[] = [
+      { kind: 'lantern' },
       { kind: 'rack', caliber: 2 },
       { kind: 'rack', caliber: 4 },
       { kind: 'rack', caliber: 6 },
-      { kind: 'stake', caliber: 4 },
+      { kind: 'stake' },
     ];
     for (const t of tools) {
       const b = el<HTMLButtonElement>('button', 'chip');
       b.type = 'button';
-      b.textContent = t.kind === 'rack' ? 'Rack ' + t.caliber + '"' : 'Stake';
+      b.textContent =
+        t.kind === 'lantern' ? 'Lantern' : t.kind === 'rack' ? 'Rack ' + t.caliber + '"' : 'Stake';
       b.setAttribute('aria-pressed', String(toolPressed(t, armed)));
       b.addEventListener('click', () => hooks.onTool(toolPressed(t, armed) ? null : t));
       tray.append(b);
     }
-    const sep = el('div', 'sep');
-    tray.append(sep);
+    tray.append(el('div', 'sep'));
     const free = shelves.filter((s) => !seated.has(s.id));
-    if (free.length === 0) {
+    const unlit = props.filter((p) => p.shellIds.length > 0 && !plan.ignite.has(p.id)).length;
+    if (plan.order.length === 0) {
       const hint = el('div', 'chip');
-      hint.textContent = shelves.length === 0 ? 'shelf empty — build a shell' : 'all shells placed';
+      hint.textContent =
+        shelves.length === 0 ? 'shelf empty — build a shell' : 'place the lantern, wire a shell to it, then GO';
       hint.style.cursor = 'default';
       tray.append(hint);
     }
@@ -557,22 +664,64 @@ export function buildFieldUi(hooks: FieldUiHooks): FieldUiHandle {
       label.textContent = s.name + ' ' + s.caliber + '"';
       b.append(dot, label);
       b.setAttribute('aria-pressed', String(toolPressed({ kind: 'shell', shellId: s.id }, armed)));
-      b.addEventListener('click', () => {
-        const armedAtRender = armed;
-        const next: FieldTool | null = toolPressed({ kind: 'shell', shellId: s.id }, armedAtRender)
-          ? null
-          : { kind: 'shell', shellId: s.id };
-        hooks.onTool(next);
-      });
+      b.addEventListener('click', () => hooks.onTool(toolPressed({ kind: 'shell', shellId: s.id }, armed) ? null : { kind: 'shell', shellId: s.id }));
       tray.append(b);
     }
+    if (unlit > 0) {
+      const hint = el('div', 'chip');
+      hint.textContent = unlit + ' unlit';
+      hint.style.cursor = 'default';
+      tray.append(hint);
+    }
 
+    // timeline
+    for (const n of [...time.querySelectorAll('.chip.crow')]) n.remove();
+    timeLcd.textContent = 'SHOW ' + Math.round(plan.total) + 's';
+    timeBars.textContent = '';
+    const maxT = Math.max(plan.total, 1);
+    for (const id of plan.order) {
+      const p = props.find((q) => q.id === id);
+      if (!p) continue;
+      const t0 = plan.ignite.get(id) ?? 0;
+      for (const sid of p.shellIds) {
+        const s = shelves.find((sh) => sh.id === sid);
+        if (!s) continue;
+        const bar = el('div', 'fbar');
+        bar.style.left = ((t0 / maxT) * 100).toFixed(2) + '%';
+        bar.style.width = Math.max(1.5, (fuseSeconds(s.fuseColor, s.fuseFt) / maxT) * 100).toFixed(2) + '%';
+        bar.style.background = s.zoneColors[0] ?? '#ff2a1a';
+        bar.style.cursor = 'pointer';
+        bar.title = s.name + ' — click to edit its fuse segment';
+        bar.addEventListener('click', () => hooks.onBar(id));
+        timeBars.append(bar);
+      }
+    }
+    if (plan.gaps.some((g) => g < 0.7)) {
+      const crow = el('div', 'chip crow');
+      crow.textContent = 'CROWDED';
+      crow.style.cssText = 'background:linear-gradient(180deg,#f29a8e,#d95a4a);color:#fff;border-color:#8e2a20';
+      time.append(crow);
+    }
+
+    // prop card
     sel.hidden = selected === null;
-    if (selected !== null) {
-      selHead.textContent =
-        (selected.kind === 'rack' ? 'Rack' : 'Stake') + ' #' + selected.id + ' · ' + selected.caliber + '"';
+    if (selected === null) {
+      sel.dataset.propId = '';
+    } else {
+      sel.dataset.propId = String(selected.id);
+      const kindLabel = selected.kind === 'rack' ? 'Rack' : selected.kind === 'stake' ? 'Stake' : 'Lantern';
+      selHead.textContent = kindLabel + ' #' + selected.id + (selected.kind === 'lantern' ? '' : ' · ' + selected.caliber + '"');
       unseat.disabled = selected.shellIds.length === 0;
       unseat.style.opacity = selected.shellIds.length === 0 ? '.4' : '1';
+    }
+
+    // segment card
+    const link = selectedLink !== null ? chain[selectedLink] : undefined;
+    seg.hidden = link === undefined;
+    if (link !== undefined) {
+      for (const [k, b] of Object.entries(segBtns)) b.setAttribute('aria-pressed', String(k === link.color));
+      segSlider.value = String(link.ft);
+      segLcd.textContent = linkSeconds(link).toFixed(1) + ' s';
     }
   }
 

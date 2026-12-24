@@ -265,17 +265,18 @@ export function defaultSpec(id: number, caliber: Caliber = 6): ShellSpec {
 
 export interface PropSpec {
   id: number;
-  kind: 'rack' | 'stake';
+  kind: 'rack' | 'stake' | 'lantern';
   caliber: Caliber; // rack tube caliber; the caliber a stake is cupped for
   x: number;
   z: number;
-  shellIds: number[]; // seated shells (rack: up to 3, stake: 1)
+  shellIds: number[]; // seated shells (rack: up to 3, stake: 1, lantern: 0)
 }
 
 export interface DayState {
   phase: 'bench' | 'field' | 'show';
   shells: ShellSpec[]; // the ready shelf
   props: PropSpec[]; // racks & stakes standing in the field
+  chain: FuseLink[]; // visco fuse cuts between props (lantern id 0)
   nextId: number;
   nextPropId: number;
 }
@@ -285,6 +286,120 @@ export function seatedIds(state: DayState): Set<number> {
   const s = new Set<number>();
   for (const p of state.props) for (const id of p.shellIds) s.add(id);
   return s;
+}
+
+// -- fuse chain: the show's "program" ----------------------------------------------------
+
+/** One cut of visco fuse between two props (or the lantern, id 0). */
+export interface FuseLink {
+  from: number;
+  to: number;
+  color: FuseColor;
+  ft: number; // cut length, feet
+}
+
+/** Burn time of a link in seconds. */
+export function linkSeconds(l: FuseLink): number {
+  return FUSE_RATE_S_PER_FT[l.color] * l.ft;
+}
+
+export interface ChainPlan {
+  /** prop id -> time its fuse is lit (s); absent = unlit. */
+  ignite: Map<number, number>;
+  /** prop id -> time its seated shells burst (s). */
+  burst: Map<number, number>;
+  /** lit props in ignition order. */
+  order: number[];
+  /** gaps between consecutive bursts; < 0.7 s reads as crowded. */
+  gaps: number[];
+  total: number;
+}
+
+/**
+ * Chain-fusing solve: flame leaves the lantern at t=0 and walks the links; a prop
+ * lights when flame arrives; its seated shells burst one shell-fuse later.
+ * Iterative relaxation (chains are tiny and linear) keeps this honest without
+ * pretending the graph is always a path.
+ */
+export function solveChain(props: PropSpec[], chain: FuseLink[], shells: ShellSpec[]): ChainPlan {
+  const ignite = new Map<number, number>();
+  const burst = new Map<number, number>();
+  for (const p of props) if (p.kind === 'lantern') ignite.set(p.id, 0);
+  for (let pass = 0; pass < props.length + 2; pass++) {
+    for (const l of chain) {
+      const t0 = ignite.get(l.from);
+      if (t0 === undefined) continue;
+      const t1 = t0 + linkSeconds(l);
+      const cur = ignite.get(l.to);
+      if (cur === undefined || t1 < cur) ignite.set(l.to, t1);
+    }
+  }
+  const order = props
+    .filter((p) => ignite.has(p.id))
+    .sort((a, b) => (ignite.get(a.id) ?? 0) - (ignite.get(b.id) ?? 0))
+    .map((p) => p.id);
+  for (const id of order) {
+    const p = props.find((q) => q.id === id);
+    if (!p) continue;
+    const t = ignite.get(id) ?? 0;
+    let last = t;
+    for (const sid of p.shellIds) {
+      const s = shells.find((sh) => sh.id === sid);
+      if (!s) continue;
+      last = Math.max(last, t + fuseSeconds(s.fuseColor, s.fuseFt));
+      burst.set(sid, t + fuseSeconds(s.fuseColor, s.fuseFt));
+    }
+    burst.set(id, last);
+  }
+  const gaps: number[] = [];
+  const shellOrder = order.filter((id) => {
+    const p = props.find((q) => q.id === id);
+    return p !== undefined && p.kind !== 'lantern';
+  });
+  for (let i = 1; i < shellOrder.length; i++) {
+    gaps.push((burst.get(shellOrder[i] ?? -1) ?? 0) - (burst.get(shellOrder[i - 1] ?? -1) ?? 0));
+  }
+  const total = order.length === 0 ? 0 : (burst.get(order[order.length - 1] ?? -1) ?? 0) + 2;
+  return { ignite, burst, order, gaps, total };
+}
+
+/** Even out: re-cut segments so consecutive bursts sit `gap` seconds apart. */
+export function evenOutChain(props: PropSpec[], chain: FuseLink[], shells: ShellSpec[], gap = 1.6): FuseLink[] {
+  const plan = solveChain(props, chain, shells);
+  return chain.map((l) => {
+    const fromProp = props.find((p) => p.id === l.from);
+    if (fromProp?.kind === 'lantern') return l; // the lantern's own cut sets t0; leave it alone
+    const idx = plan.order.indexOf(l.to);
+    if (idx <= 0) return l;
+    const prev = plan.order[idx - 1] ?? -1;
+    const sfPrev = shellFuseOf(props, chain, shells, prev);
+    const sfCur = shellFuseOf(props, chain, shells, l.to);
+    const secs = Math.max(0.3, gap + sfPrev - sfCur);
+    return { ...l, ft: Math.max(0.05, secs / FUSE_RATE_S_PER_FT[l.color]) };
+  });
+}
+
+/** Build the finale: squeeze the tail so the cadence accelerates into a crescendo. */
+export function finaleChain(props: PropSpec[], chain: FuseLink[], shells: ShellSpec[]): FuseLink[] {
+  const plan = solveChain(props, chain, shells);
+  const n = Math.max(1, plan.order.length - 1);
+  return chain.map((l) => {
+    const fromProp = props.find((p) => p.id === l.from);
+    if (fromProp?.kind === 'lantern') return l;
+    const idx = plan.order.indexOf(l.to);
+    if (idx <= 0) return l;
+    const f = Math.max(0.35, 1 - 0.55 * ((idx - 1) / n));
+    const secs = Math.max(0.35, linkSeconds(l) * f);
+    return { ...l, ft: Math.max(0.05, secs / FUSE_RATE_S_PER_FT[l.color]) };
+  });
+}
+
+/** Dominant shell fuse time of a prop (its rhythm slot), 0 when empty. */
+function shellFuseOf(props: PropSpec[], chain: FuseLink[], shells: ShellSpec[], propId: number): number {
+  const p = props.find((q) => q.id === propId);
+  if (!p || p.shellIds.length === 0) return 0;
+  const s = shells.find((sh) => sh.id === p.shellIds[0]);
+  return s ? fuseSeconds(s.fuseColor, s.fuseFt) : 0;
 }
 
 export function clamp01(v: number): number {
