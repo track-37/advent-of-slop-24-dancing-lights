@@ -130,6 +130,124 @@ export const METAL_JARS: Array<{ id: string; label: string; color: string; note:
   { id: 'ti', label: 'TITANIUM', color: '#e8c46a', note: 'gold trail' },
 ];
 
+/**
+ * Star bed layout for a pattern, unit coordinates (y up, pattern plane = XY so the
+ * break draws its shape facing the audience). Shared by the bench cutaway and the
+ * show sim — one source of truth for "what shape is in this shell".
+ */
+export function starLayout(pattern: PatternId, n: number): Array<[number, number, number]> {
+  const out: Array<[number, number, number]> = [];
+  const fib = (count: number, cx = 0, cy = 0, cz = 0, s = 1): void => {
+    for (let i = 0; i < count; i++) {
+      const y = 1 - (2 * (i + 0.5)) / count;
+      const r = Math.sqrt(Math.max(0, 1 - y * y));
+      const phi = i * 2.39996323;
+      out.push([cx + Math.cos(phi) * r * s, cy + y * s, cz + Math.sin(phi) * r * s]);
+    }
+  };
+  const circle = (count: number, radius: number, cx = 0, cy = 0): void => {
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2;
+      out.push([cx + Math.cos(a) * radius, cy + Math.sin(a) * radius, 0]);
+    }
+  };
+  switch (pattern) {
+    case 'peony':
+      fib(n);
+      break;
+    case 'brocade':
+      fib(n);
+      break;
+    case 'ring':
+      circle(n, 1);
+      break;
+    case 'double': {
+      const half = Math.floor(n / 2);
+      circle(half, 0.55);
+      circle(n - half, 1);
+      break;
+    }
+    case 'smiley': {
+      const face = Math.floor(n * 0.6);
+      circle(face, 1);
+      const eyes = Math.floor(n * 0.16);
+      for (let i = 0; i < eyes; i++) {
+        const side = i % 2 === 0 ? -0.35 : 0.35;
+        out.push([side, 0.35 + (i >> 1) * 0.001, 0]);
+      }
+      const mouth = n - face - eyes;
+      for (let i = 0; i < mouth; i++) {
+        const a = Math.PI * (1.15 + (0.7 * i) / Math.max(1, mouth - 1));
+        out.push([Math.cos(a) * 0.6, -0.25 + Math.sin(a) * 0.35, 0]);
+      }
+      break;
+    }
+    case 'heart': {
+      for (let i = 0; i < n; i++) {
+        const t = (i / n) * Math.PI * 2;
+        const x = 16 * Math.pow(Math.sin(t), 3);
+        const y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+        out.push([x / 17, y / 17 + 0.1, 0]);
+      }
+      break;
+    }
+    case 'star': {
+      // 5-point star: walk the 10-vertex outline
+      const verts: Array<[number, number]> = [];
+      for (let k = 0; k < 10; k++) {
+        const a = -Math.PI / 2 + (k * Math.PI) / 5;
+        const r = k % 2 === 0 ? 1 : 0.45;
+        verts.push([Math.cos(a) * r, Math.sin(a) * r]);
+      }
+      for (let i = 0; i < n; i++) {
+        const t = (i / n) * 10;
+        const k0 = Math.floor(t) % 10;
+        const k1 = (k0 + 1) % 10;
+        const f = t - Math.floor(t);
+        const v0 = verts[k0] ?? [0, 0];
+        const v1 = verts[k1] ?? [0, 0];
+        out.push([v0[0] + (v1[0] - v0[0]) * f, v0[1] + (v1[1] - v0[1]) * f, 0]);
+      }
+      break;
+    }
+    case 'palm': {
+      const trunk = Math.floor(n * 0.4);
+      for (let i = 0; i < trunk; i++) out.push([0, -1 + (i / trunk) * 1.1, 0]);
+      const fronds = n - trunk;
+      for (let i = 0; i < fronds; i++) {
+        const f = i % 6;
+        const a = Math.PI * (0.15 + (0.7 * f) / 5);
+        const reach = 0.9;
+        const t = Math.floor(i / 6) / 3;
+        out.push([Math.cos(a) * reach * t, 0.1 + Math.sin(a) * reach * t * 0.8, 0]);
+      }
+      break;
+    }
+    case 'crossette': {
+      const side = Math.ceil(Math.sqrt(n));
+      for (let i = 0; i < n; i++) {
+        const gx = i % side;
+        const gy = Math.floor(i / side);
+        out.push([-0.75 + (1.5 * gx) / Math.max(1, side - 1), -0.75 + (1.5 * gy) / Math.max(1, side - 1), 0]);
+      }
+      break;
+    }
+    case 'multibreak': {
+      const per = Math.floor(n / 3);
+      fib(per, -0.5, 0.35, 0, 0.42);
+      fib(per, 0.5, 0.35, 0, 0.42);
+      fib(n - 2 * per, 0, -0.45, 0, 0.42);
+      break;
+    }
+  }
+  return out;
+}
+
+/** Contiguous zone index for star i of n (colors split the pattern in groups). */
+export function zoneOf(i: number, n: number, zones: number): number {
+  return Math.min(zones - 1, Math.floor((i * zones) / Math.max(1, n)));
+}
+
 export function defaultSpec(id: number, caliber: Caliber = 6): ShellSpec {
   return {
     id,

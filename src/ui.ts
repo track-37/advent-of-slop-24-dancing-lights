@@ -2,6 +2,7 @@
 // letterpress, glass) over the canvas. DOM, not WebGL: 44px targets, top light source only.
 import {
   FUSE_LABEL,
+  METAL_JARS,
   PATTERNS,
   POWDER_BAND,
   fuseSeconds,
@@ -17,6 +18,9 @@ export interface UiHooks {
   onPowder(g: number): void;
   onFuse(color: FuseColor, ft: number): void;
   onPattern(p: PatternId): void;
+  onJar(zone: number, color: string): void;
+  onShelve(name: string): void;
+  onUndo(): void;
   onStrip(): void;
 }
 
@@ -228,6 +232,39 @@ export function buildUi(hooks: UiHooks): UiHandle {
   patSel.addEventListener('change', () => hooks.onPattern(patSel.value as PatternId));
   rPat.append(lPat, patSel);
 
+  // star zones + metal jars: pick a zone, then a jar tints it (colors per zone)
+  const rZone = el('div', 'row');
+  const lZone = el('label');
+  lZone.textContent = 'Star zones · metal jars';
+  const zoneSeg = el('div', 'seg');
+  const jarGrid = el('div');
+  jarGrid.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:6px';
+  const jarBtns: HTMLButtonElement[] = [];
+  for (const jar of METAL_JARS) {
+    const b = el<HTMLButtonElement>('button');
+    b.type = 'button';
+    b.title = jar.label + ' — ' + jar.note;
+    b.style.cssText =
+      'min-height:44px;border:1px solid var(--steel-edge);border-radius:8px;background:' +
+      jar.color +
+      ';box-shadow:var(--shadow-raise);cursor:pointer';
+    b.addEventListener('click', () => hooks.onJar(selectedZone, jar.color));
+    jarBtns.push(b);
+    jarGrid.append(b);
+  }
+  rZone.append(lZone, zoneSeg, jarGrid);
+
+  // name + wrap & shelve
+  const rName = el('div', 'row');
+  const lName = el('label');
+  lName.textContent = 'Name this shell';
+  const nameInput = el<HTMLInputElement>('input');
+  nameInput.type = 'text';
+  nameInput.placeholder = 'e.g. Ruby Ring';
+  nameInput.style.cssText =
+    'width:100%;min-height:44px;border:1px solid var(--steel-edge);border-radius:8px;background:#dfe3e7;color:var(--steel-ink);font:600 12px/1 var(--font-ui);padding:0 10px';
+  rName.append(lName, nameInput);
+
   const rTags = el('div', 'row');
   const lTags = el('label');
   lTags.textContent = 'Bench tags';
@@ -235,12 +272,26 @@ export function buildUi(hooks: UiHooks): UiHandle {
   tags.id = 'tags';
   rTags.append(lTags, tags);
 
+  const btnRow = el('div');
+  btnRow.style.cssText = 'display:flex;gap:8px';
+  const undo = el<HTMLButtonElement>('button', 'btn-steel');
+  undo.type = 'button';
+  undo.textContent = 'Undo';
+  undo.style.cssText = 'flex:1';
+  undo.addEventListener('click', () => hooks.onUndo());
+  const shelve = el<HTMLButtonElement>('button', 'btn-steel');
+  shelve.type = 'button';
+  shelve.textContent = 'Wrap & shelve';
+  shelve.style.cssText = 'flex:1.4';
+  shelve.addEventListener('click', () => hooks.onShelve(nameInput.value.trim() || 'SHELL'));
   const strip = el<HTMLButtonElement>('button', 'btn-steel');
   strip.type = 'button';
   strip.textContent = 'Strip shell (reset)';
+  strip.style.cssText = 'flex:1';
   strip.addEventListener('click', () => hooks.onStrip());
+  btnRow.append(undo, shelve, strip);
 
-  body.append(rCal, rPow, rFuse, rPat, rTags, strip);
+  body.append(rCal, rPow, rFuse, rPat, rZone, rName, rTags, btnRow);
   insp.append(head, body);
 
   // wood tool strip
@@ -269,8 +320,34 @@ export function buildUi(hooks: UiHooks): UiHandle {
   document.body.append(root);
 
   let fuseColor: FuseColor = 'yellow';
+  let selectedZone = 0;
+  let lastSpec: ShellSpec | null = null;
+
+  /** Zone chips + jar outlines; re-run when the pattern or selection changes. */
+  function renderZones(spec: ShellSpec): void {
+    const zones = PATTERNS[spec.pattern].zones;
+    if (selectedZone >= zones) selectedZone = 0;
+    zoneSeg.textContent = '';
+    zoneSeg.style.display = zones > 1 ? 'flex' : 'none';
+    for (let z = 0; z < zones; z++) {
+      const b = el<HTMLButtonElement>('button');
+      b.type = 'button';
+      b.textContent = 'Z' + (z + 1);
+      b.setAttribute('aria-pressed', String(z === selectedZone));
+      b.addEventListener('click', () => {
+        selectedZone = z;
+        if (lastSpec !== null) renderZones(lastSpec);
+      });
+      zoneSeg.append(b);
+    }
+    const cur = spec.zoneColors[selectedZone] ?? '';
+    jarBtns.forEach((b, i) => {
+      b.style.outline = METAL_JARS[i]?.color === cur ? '3px solid #33383d' : 'none';
+    });
+  }
 
   function sync(spec: ShellSpec): void {
+    lastSpec = spec;
     fuseColor = spec.fuseColor;
     for (const [k, b] of Object.entries(calBtns)) b.setAttribute('aria-pressed', String(Number(k) === spec.caliber));
     const [lo, hi] = POWDER_BAND[spec.caliber];
@@ -284,6 +361,7 @@ export function buildUi(hooks: UiHooks): UiHandle {
     fuseLcd.textContent = fuseSeconds(spec.fuseColor, spec.fuseFt).toFixed(1) + ' s';
     fuseNote.textContent = FUSE_LABEL[spec.fuseColor];
     patSel.value = spec.pattern;
+    renderZones(spec);
     tags.textContent = '';
     const t = specTags(spec);
     if (t.length === 0) {

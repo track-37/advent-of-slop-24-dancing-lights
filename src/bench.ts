@@ -15,6 +15,8 @@ import {
   fuseSeconds,
   PATTERNS,
   POWDER_BAND,
+  starLayout,
+  zoneOf,
   type ShellSpec,
 } from './state';
 import { chartTexture, kraftTexture, pegboardTexture, powderTexture, rustTexture, woodTexture } from './materials';
@@ -24,6 +26,8 @@ export interface BenchHandle {
   controls: OrbitControls;
   /** Rebuild the cutaway shell + ghost arc for a spec (any change). */
   apply(spec: ShellSpec): void;
+  /** Labeled shells waiting on the ready shelf. */
+  syncShelf(shells: ShellSpec[]): void;
   /** LineMaterial resolution: call on every resize. */
   setResolution(w: number, h: number): void;
   launchPoint: THREE.Vector3;
@@ -133,27 +137,28 @@ function buildShell(spec: ShellSpec): THREE.Group {
   const cordMesh = new THREE.Mesh(new THREE.TubeGeometry(curve, 24, R * 0.05, 6), M.fuseCord);
   g.add(cordMesh);
 
-  // stars: ring layout for now (per-pattern layouts land in round 2)
+  // stars: per-pattern bed layout (same source the show sim will use)
   const pat = PATTERNS[spec.pattern];
   // a whisper of fill light inside the wedge so the cutaway reads, not a black hole
   const glow = new THREE.PointLight(0xffe0b0, 0.03, 0.4, 2);
   glow.position.set(0, R * 0.2, R * 0.3);
   g.add(glow);
   const starGeo = new THREE.SphereGeometry(R * 0.09, 8, 6);
-  const ringR = R * 0.55;
-  for (let i = 0; i < pat.stars; i++) {
-    const a = (i / pat.stars) * Math.PI * 2;
+  const bed = starLayout(spec.pattern, pat.stars);
+  bed.forEach((p, i) => {
+    const zone = zoneOf(i, bed.length, pat.zones);
+    const color = spec.zoneColors[zone] ?? '#ff2a1a';
     const mat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(spec.zoneColors[i % Math.max(1, spec.zoneColors.length)] ?? '#ff2a1a'),
+      color: new THREE.Color(color),
       roughness: 0.6,
       metalness: 0.1,
-      emissive: new THREE.Color(spec.zoneColors[i % Math.max(1, spec.zoneColors.length)] ?? '#ff2a1a'),
+      emissive: new THREE.Color(color),
       emissiveIntensity: 0.15,
     });
     const s = new THREE.Mesh(starGeo, mat);
-    s.position.set(Math.cos(a) * ringR, starY + (i % 2) * R * 0.06, Math.sin(a) * ringR);
+    s.position.set(p[0]! * R * 0.62, starY + p[1]! * R * 0.62, p[2]! * R * 0.62);
     g.add(s);
-  }
+  });
   return g;
 }
 
@@ -282,6 +287,44 @@ export function buildBench(scene: THREE.Scene, dom: HTMLElement): BenchHandle {
   shelf.position.set(-0.45, 1.28, -0.3);
   shelf.castShadow = true;
   group.add(shelf);
+  const shelfRoot = new THREE.Group();
+  group.add(shelfRoot);
+
+  /** Labeled shells waiting on the shelf (the field's inventory). */
+  function syncShelf(shells: ShellSpec[]): void {
+    shelfRoot.clear();
+    const shown = shells.slice(-6);
+    shown.forEach((s, i) => {
+      const R = Math.max((s.caliber * 0.0254) / 2, 0.045);
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(R, 20, 14), M.kraft);
+      ball.position.set(-0.72 + i * 0.115, 1.295 + R, -0.3);
+      ball.castShadow = true;
+      shelfRoot.add(ball);
+      const c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 64;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#d9b45e';
+        ctx.fillRect(0, 0, 256, 64);
+        ctx.strokeStyle = '#7a5f26';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(2, 2, 252, 60);
+        ctx.fillStyle = '#57431a';
+        ctx.font = '700 24px Georgia, serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(s.name.slice(0, 14), 128, 41);
+      }
+      const t = new THREE.CanvasTexture(c);
+      t.colorSpace = THREE.SRGBColorSpace;
+      const tag = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: t, transparent: true, toneMapped: false }),
+      );
+      tag.position.set(ball.position.x, ball.position.y + R + 0.05, ball.position.z + 0.08);
+      tag.scale.set(0.11, 0.028, 1);
+      shelfRoot.add(tag);
+    });
+  }
 
   // -- bulb + light rig ---------------------------------------------------------------
   const bulbCord = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.9, 6), M.cord);
@@ -396,6 +439,7 @@ export function buildBench(scene: THREE.Scene, dom: HTMLElement): BenchHandle {
     group,
     controls,
     apply: (s: ShellSpec) => rebuildShell(s),
+    syncShelf,
     setResolution: (w: number, h: number) => {
       (arcLine.material as LineMaterial).resolution.set(w, h);
     },

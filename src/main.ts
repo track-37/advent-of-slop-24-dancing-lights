@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildBench, type BenchHandle } from './bench';
 import { buildUi, type UiHandle } from './ui';
-import { defaultSpec, type Caliber, type FuseColor, type PatternId, type ShellSpec } from './state';
+import { defaultSpec, PATTERNS, type Caliber, type FuseColor, type PatternId, type ShellSpec } from './state';
 
 const app = document.querySelector<HTMLElement>('#app');
 if (app === null) throw new Error('Missing #app in index.html');
@@ -28,20 +28,24 @@ pmrem.dispose();
 // -- state ------------------------------------------------------------------------------
 const state = {
   phase: 'bench' as 'bench' | 'field' | 'show',
-  shells: [] as ShellSpec[],
+  shells: [] as ShellSpec[], // the ready shelf = the field's inventory
   nextId: 1,
 };
 let working: ShellSpec = defaultSpec(1, 6);
-state.shells.push(working);
+const undoStack: ShellSpec[] = [];
 
 // -- bench ------------------------------------------------------------------------------
 const bench: BenchHandle = buildBench(scene, renderer.domElement);
 bench.apply(working);
+bench.syncShelf(state.shells);
 
 // -- ui ---------------------------------------------------------------------------------
-function applyWorking(next: Partial<ShellSpec>): void {
-  working = { ...working, ...next };
-  state.shells[0] = working;
+function applyWorking(patch: Partial<ShellSpec>, record = true): void {
+  if (record) {
+    undoStack.push(working);
+    if (undoStack.length > 24) undoStack.shift();
+  }
+  working = { ...working, ...patch };
   bench.apply(working);
   ui.sync(working);
 }
@@ -50,7 +54,30 @@ const ui: UiHandle = buildUi({
   onPowder: (g: number) => applyWorking({ powderG: g }),
   onFuse: (color: FuseColor, ft: number) => applyWorking({ fuseColor: color, fuseFt: ft }),
   onPattern: (p: PatternId) => applyWorking({ pattern: p }),
-  onStrip: () => applyWorking(defaultSpec(1, working.caliber)),
+  onJar: (zone: number, color: string) => {
+    const zc = working.zoneColors.slice();
+    const zones = PATTERNS[working.pattern].zones;
+    while (zc.length < zones) zc.push('#ff2a1a');
+    zc[zone] = color;
+    applyWorking({ zoneColors: zc });
+  },
+  onShelve: (name: string) => {
+    if (state.shells.length >= 12) return; // shelf full: tags will say so in round 3
+    state.shells.push({ ...working, name });
+    working = defaultSpec(state.nextId++, working.caliber);
+    undoStack.length = 0;
+    bench.apply(working);
+    ui.sync(working);
+    bench.syncShelf(state.shells);
+  },
+  onUndo: () => {
+    const prev = undoStack.pop();
+    if (prev === undefined) return;
+    working = prev;
+    bench.apply(working);
+    ui.sync(working);
+  },
+  onStrip: () => applyWorking(defaultSpec(working.id, working.caliber)),
 });
 ui.sync(working);
 
