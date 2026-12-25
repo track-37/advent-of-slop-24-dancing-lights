@@ -634,7 +634,6 @@ function resize(): void {
   field.camera.updateProjectionMatrix();
   if (show !== null) {
     show.camera.aspect = w / h;
-    show.camera.fov = w / h < 0.9 ? 60 : 45;
     show.camera.updateProjectionMatrix();
   }
 }
@@ -713,9 +712,9 @@ requestAnimationFrame(frame);
   showT: () => (show === null ? -1 : show.time()),
   showBursts: () => (show === null ? -1 : show.bursts()),
   showDbg: () => (show === null ? null : show.dbg()),
-  showShots: () => (show === null ? null : show.shots()),
   showBurstTimes: () => (show === null ? [] : show.burstTimes()),
   showShells: () => (show === null ? -1 : show.shellsLaunched()),
+  showFrame: () => (show === null ? null : show.frame()),
   showFreeze: (on: boolean) => show?.freeze(on),
   showAlive: () => (show === null ? -1 : show.alive()),
   select: (id: number | null) => {

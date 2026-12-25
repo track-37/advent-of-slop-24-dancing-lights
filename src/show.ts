@@ -218,14 +218,6 @@ interface Rocket {
   done: boolean;
 }
 
-interface Shot {
-  t0: number;
-  t1: number;
-  from: THREE.Vector3;
-  to: THREE.Vector3;
-  look: THREE.Vector3;
-}
-
 export interface ShowHandle {
   update(dt: number): void;
   camera: THREE.PerspectiveCamera;
@@ -233,11 +225,11 @@ export interface ShowHandle {
   time(): number;
   bursts(): number;
   dbg(): { t: number; shot: number; cut: number; cam: [number, number, number]; fwd: [number, number, number]; burst: [number, number, number] };
-  shots(): Array<{ t0: number; t1: number; look: [number, number, number] }>;
   burstTimes(): number[];
   freeze(on: boolean): void;
   alive(): number;
   shellsLaunched(): number;
+  frame(): { fov: number; ground: number; top: number };
 }
 
 export function startShow(
@@ -267,51 +259,64 @@ export function startShow(
 
   const showAlt = (s: ShellSpec): number => 10 + apexMeters(s.caliber, s.powderG) * 0.08;
 
-  // -- shot list: intro, one window per burst (match cuts on flashes), outro ----------
-  const shots: Shot[] = [];
+  // -- one static wide shot for the whole show ---------------------------------------
+  // Framing contract: the field (ground at the show's centroid) sits in the
+  // bottom 10% of the frame, and the top edge lands on the highest a star can
+  // get — burst altitude plus its ballistic rise — above the highest-reaching
+  // burst point. Those two constraints fix the vertical fov: theta = (aB-aA)/0.9.
   const center = new THREE.Vector3();
-  for (const p of litProps) center.add(new THREE.Vector3(p.x, 1, p.z));
+  for (const p of litProps) center.add(new THREE.Vector3(p.x, 0, p.z));
   center.multiplyScalar(1 / Math.max(1, litProps.length));
-  const firstT = litProps.length > 0 ? (plan.ignite.get(litProps[0]?.id ?? -1) ?? 0) : 0;
-  shots.push({
-    t0: 0,
-    t1: firstT + 1.2,
-    from: new THREE.Vector3(center.x + 16, 7, center.z + 18),
-    to: new THREE.Vector3(center.x + 12, 5, center.z + 14),
-    look: center.clone(),
-  });
-  const burstShots: Shot[] = [];
-  litProps.forEach((p, i) => {
-    const s = shells.find((sh) => sh.id === p.shellIds[0]);
-    const alt = s ? showAlt(s) : 14;
-    const t0 = (plan.ignite.get(p.id) ?? 0) - 0.4;
-    const next = litProps[i + 1];
-    const t1 = next ? (plan.ignite.get(next.id) ?? 0) - 0.4 : plan.total + 2;
-    const burstPos = new THREE.Vector3(p.x, alt, p.z);
-    const shot: Shot =
-      i % 2 === 0
-        ? {
-            t0, t1,
-            from: new THREE.Vector3(p.x * 0.2 + 8, 2.0, p.z * 0.2 + 12),
-            to: new THREE.Vector3(p.x * 0.2 + 9.5, 2.7, p.z * 0.2 + 13.5),
-            look: burstPos,
-          }
-        : {
-            t0, t1,
-            from: new THREE.Vector3(p.x + 13, 12.5, p.z + 16),
-            to: new THREE.Vector3(p.x + 15.5, 15.5, p.z + 18.5),
-            look: burstPos,
-          };
-    shots.push(shot);
-    burstShots.push(shot);
-  });
-  shots.push({
-    t0: plan.total + 1,
-    t1: plan.total + 8,
-    from: new THREE.Vector3(0, 7, 18),
-    to: new THREE.Vector3(0, 10, 23),
-    look: new THREE.Vector3(0, 5, 0),
-  });
+  // ballistic star rise, integrating the same drag/gravity the sim uses
+  const starRise = (s: ShellSpec): number => {
+    const pat = PATTERNS[s.pattern];
+    let v = 6 + s.caliber * 1.3;
+    const g = (pat.life ?? 1) > 2 ? 1.7 : 3.2;
+    const dt = 1 / 60;
+    let y = 0;
+    for (let i = 0; i < 900 && v > 0; i++) {
+      v -= g * dt;
+      v *= 0.975;
+      y += v * dt;
+    }
+    return y;
+  };
+  let topY = 0;
+  let topX = center.x;
+  let topZ = center.z;
+  for (const p of litProps) {
+    for (const sid of p.shellIds) {
+      const s = shells.find((sh) => sh.id === sid);
+      if (s === undefined) continue;
+      const y = showAlt(s) + starRise(s);
+      if (y > topY) {
+        topY = y;
+        topX = p.x;
+        topZ = p.z;
+      }
+    }
+  }
+  if (topY === 0) topY = 16;
+  const CAM_H = 2.0;
+  const CAM_D = 26;
+  camera.position.set(center.x, CAM_H, center.z + CAM_D);
+  const aA = Math.atan(-CAM_H / CAM_D); // ground at the centroid -> 10% up from the bottom
+  const dB = Math.max(4, Math.hypot(topX - center.x, topZ - center.z - CAM_D));
+  const aB = Math.atan((topY - CAM_H) / dB);
+  const fov = Math.max(45, Math.min(78, (((aB - aA) * 180) / Math.PI) / 0.9));
+  camera.fov = fov;
+  camera.updateProjectionMatrix();
+  const lookElev = aA + (0.4 * fov * Math.PI) / 180;
+  camera.lookAt(
+    center.x,
+    CAM_H + Math.sin(lookElev) * 10,
+    center.z + CAM_D - Math.cos(lookElev) * 10,
+  );
+  // self-check: the two framing anchors must land at NDC y -0.8 and +1.0
+  camera.updateMatrixWorld();
+  const ndcA = center.clone().project(camera);
+  const ndcB = new THREE.Vector3(topX, topY, topZ).project(camera);
+  const frameNdc = { fov: +fov.toFixed(1), ground: +ndcA.y.toFixed(2), top: +ndcB.y.toFixed(2) };
 
   // -- chain spark race ----------------------------------------------------------------
   interface Racer {
@@ -346,9 +351,6 @@ export function startShow(
   let launchedShells = 0;
   let t = 0;
   let frozen = false;
-  let cutShot = -1;
-  let cutEnd = 0;
-  let curShot = 0;
   const lastBurst = { x: 0, y: 0, z: 0 };
   let ended = false;
   let hissDone = false;
@@ -495,14 +497,6 @@ export function startShow(
           if (s.burstCharge) {
             burstCount.set(p.id, (burstCount.get(p.id) ?? 0) + 1);
             burstAt(r.from.x, r.alt, r.from.z, s, 1);
-            // match cut on the volley's first burst: jump to this shot, hold the fade
-            if (r.k === 0) {
-              const idx = litProps.indexOf(p);
-              if (idx >= 0 && burstShots[idx]) {
-                cutShot = idx + 1;
-                cutEnd = t + 2.6;
-              }
-            }
           } else {
             // dud: thud + grey puff, comic and brief
             sfxThud();
@@ -545,18 +539,7 @@ export function startShow(
     updatePool(sparks, dt, t);
     updatePool(smoke, dt, t);
     for (const l of lights) l.intensity *= Math.exp(-dt * 3.2);
-    // camera: shot windows with match cuts on bursts
-    let idx = 0;
-    for (let i = 0; i < shots.length; i++) {
-      if (t >= shots[i]!.t0) idx = i;
-    }
-    if (cutShot >= 0 && t < cutEnd) idx = cutShot;
-    curShot = idx;
-    const shot = shots[idx] ?? shots[shots.length - 1]!;
-    const u = clamp01((t - shot.t0) / Math.max(0.1, shot.t1 - shot.t0));
-    const e = u * u * (3 - 2 * u);
-    camera.position.lerpVectors(shot.from, shot.to, e);
-    camera.lookAt(shot.look);
+    // the camera is one static wide shot for the whole show: no cuts, no moves
     const h = renderer.domElement.height;
     (sparks.points.material as THREE.ShaderMaterial).uniforms.uScale!.value =
       h / (2 * Math.tan((camera.fov * Math.PI) / 360));
@@ -567,10 +550,6 @@ export function startShow(
       windOff();
       onEnd();
     }
-  }
-
-  function clamp01(v: number): number {
-    return v < 0 ? 0 : v > 1 ? 1 : v;
   }
 
   function dispose(): void {
@@ -592,13 +571,12 @@ export function startShow(
     bursts: () => burstCount.size,
     dbg: () => ({
       t: +t.toFixed(2),
-      shot: curShot,
-      cut: cutShot,
+      shot: 0,
+      cut: -1,
       cam: camera.position.toArray() as [number, number, number],
       fwd: camera.getWorldDirection(new THREE.Vector3()).toArray() as [number, number, number],
       burst: [lastBurst.x, lastBurst.y, lastBurst.z] as [number, number, number],
     }),
-    shots: () => shots.map((s) => ({ t0: +s.t0.toFixed(1), t1: +s.t1.toFixed(1), look: s.look.toArray() as [number, number, number] })),
     burstTimes: () => rockets.map((r) => r.t0 + r.tFuse),
     freeze: (on: boolean) => {
       frozen = on;
@@ -609,5 +587,6 @@ export function startShow(
       return n;
     },
     shellsLaunched: () => launchedShells,
+    frame: () => frameNdc,
   };
 }
