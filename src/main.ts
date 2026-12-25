@@ -715,6 +715,7 @@ requestAnimationFrame(frame);
   showBurstTimes: () => (show === null ? [] : show.burstTimes()),
   showShells: () => (show === null ? -1 : show.shellsLaunched()),
   showFrame: () => (show === null ? null : show.frame()),
+  showMaxNdc: () => (show === null ? -9 : show.maxStarNdc()),
   showFreeze: (on: boolean) => show?.freeze(on),
   showAlive: () => (show === null ? -1 : show.alive()),
   select: (id: number | null) => {

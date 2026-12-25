@@ -230,6 +230,7 @@ export interface ShowHandle {
   alive(): number;
   shellsLaunched(): number;
   frame(): { fov: number; ground: number; top: number };
+  maxStarNdc(): number;
 }
 
 export function startShow(
@@ -299,10 +300,32 @@ export function startShow(
   if (topY === 0) topY = 16;
   const CAM_H = 2.0;
   const CAM_D = 26;
+  // sparkle headroom: the star sprites and their crackle sit above the apex
+  // point itself, so the frame tops out a touch higher than the math
+  const SPARKLE = 1.0;
   camera.position.set(center.x, CAM_H, center.z + CAM_D);
   const aA = Math.atan(-CAM_H / CAM_D); // ground at the centroid -> 10% up from the bottom
-  const dB = Math.max(4, Math.hypot(topX - center.x, topZ - center.z - CAM_D));
-  const aB = Math.atan((topY - CAM_H) / dB);
+  // every shell's star-apex must fit under the top edge, not just the highest
+  // column: a same-altitude burst nearer the camera projects higher
+  let aB = -Infinity;
+  for (const p of litProps) {
+    for (const sid of p.shellIds) {
+      const s = shells.find((sh) => sh.id === sid);
+      if (s === undefined) continue;
+      const y = showAlt(s) + starRise(s) + SPARKLE;
+      // stars spread toward the camera as they climb, shrinking their
+      // horizontal distance: anchor at a closer distance than the column
+      const dBs = Math.max(4, Math.hypot(p.x - center.x, p.z - center.z - CAM_D) - 2.0);
+      const el = Math.atan((y - CAM_H) / dBs);
+      if (el > aB) {
+        aB = el;
+        topY = y;
+        topX = p.x;
+        topZ = p.z;
+      }
+    }
+  }
+  if (!Number.isFinite(aB)) aB = Math.atan((topY - CAM_H) / Math.max(4, CAM_D));
   const fov = Math.max(45, Math.min(78, (((aB - aA) * 180) / Math.PI) / 0.9));
   camera.fov = fov;
   camera.updateProjectionMatrix();
@@ -312,10 +335,11 @@ export function startShow(
     CAM_H + Math.sin(lookElev) * 10,
     center.z + CAM_D - Math.cos(lookElev) * 10,
   );
-  // self-check: the two framing anchors must land at NDC y -0.8 and +1.0
+  // self-check: ground at NDC -0.8; the true star apex (margin excluded)
+  // must land below the top edge, with sparkle headroom left over
   camera.updateMatrixWorld();
   const ndcA = center.clone().project(camera);
-  const ndcB = new THREE.Vector3(topX, topY, topZ).project(camera);
+  const ndcB = new THREE.Vector3(topX, topY - SPARKLE, topZ).project(camera);
   const frameNdc = { fov: +fov.toFixed(1), ground: +ndcA.y.toFixed(2), top: +ndcB.y.toFixed(2) };
 
   // -- chain spark race ----------------------------------------------------------------
@@ -588,5 +612,15 @@ export function startShow(
     },
     shellsLaunched: () => launchedShells,
     frame: () => frameNdc,
+    maxStarNdc: () => {
+      let m = -Infinity;
+      const v = new THREE.Vector3();
+      for (let i = 0; i < SPARK_MAX; i++) {
+        if ((sparks.life[i] ?? 0) <= 0) continue;
+        v.set(sparks.x[i] ?? 0, sparks.y[i] ?? 0, sparks.z[i] ?? 0).project(camera);
+        if (v.y > m) m = v.y;
+      }
+      return +m.toFixed(2);
+    },
   };
 }
