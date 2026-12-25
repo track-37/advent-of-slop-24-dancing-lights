@@ -54,6 +54,7 @@ const state = {
 let working: ShellSpec = defaultSpec(1, 6);
 const undoStack: ShellSpec[] = [];
 let selectedLink: number | null = null;
+let editingId: number | null = null; // shelved shell id loaded for edit, or null
 let show: ShowHandle | null = null;
 let capTimer = 0;
 
@@ -93,19 +94,7 @@ const ui: UiHandle = buildUi({
     zc[zone] = color;
     applyWorking({ zoneColors: zc });
   },
-  onShelve: (name: string) => {
-    if (state.shells.length >= 12) {
-      fieldToast('shelf full — twelve shells is a show');
-      return;
-    }
-    state.shells.push({ ...working, name });
-    working = defaultSpec(state.nextId, working.caliber);
-    state.nextId += 1;
-    undoStack.length = 0;
-    bench.apply(working);
-    ui.sync(working);
-    bench.syncShelf(state.shells);
-  },
+  onShelve: (name: string) => shelveShell(name),
   onUndo: () => {
     const prev = undoStack.pop();
     if (prev === undefined) return;
@@ -113,10 +102,85 @@ const ui: UiHandle = buildUi({
     bench.apply(working);
     ui.sync(working);
   },
-  onStrip: () => applyWorking(defaultSpec(working.id, working.caliber)),
+  onStrip: () => {
+    editingId = null;
+    ui.setDeleteVisible(false);
+    bench.syncShelf(state.shells, null);
+    applyWorking(defaultSpec(state.nextId, working.caliber));
+    state.nextId += 1;
+  },
+  onDelete: () => {
+    if (editingId === null) return;
+    state.shells = state.shells.filter((s) => s.id !== editingId);
+    // unseat it anywhere it was placed: a deleted shell cannot stay in a rack
+    for (const p of state.props) p.shellIds = p.shellIds.filter((id) => id !== editingId);
+    editingId = null;
+    working = defaultSpec(state.nextId, working.caliber);
+    state.nextId += 1;
+    undoStack.length = 0;
+    bench.apply(working);
+    ui.sync(working);
+    ui.setDeleteVisible(false);
+    bench.syncShelf(state.shells, null);
+    syncField();
+  },
   onField: () => setPhase('field'),
 });
 ui.sync(working);
+
+/** Wrap the working shell: edit-in-place when it came from the shelf, else a new shell. */
+function shelveShell(name: string): void {
+  if (editingId !== null) {
+    const i = state.shells.findIndex((s) => s.id === editingId);
+    if (i >= 0) {
+      state.shells[i] = { ...working, name: name || working.name || 'SHELL' };
+      undoStack.length = 0;
+      bench.apply(working);
+      ui.sync(working);
+      bench.syncShelf(state.shells, editingId);
+      persist();
+      return;
+    }
+  }
+  if (state.shells.length >= 12) {
+    benchToast('shelf full — twelve shells is a show');
+    return;
+  }
+  state.shells.push({ ...working, name });
+  working = defaultSpec(state.nextId, working.caliber);
+  state.nextId += 1;
+  editingId = null;
+  undoStack.length = 0;
+  bench.apply(working);
+  ui.sync(working);
+  ui.setDeleteVisible(false);
+  bench.syncShelf(state.shells, null);
+  persist();
+}
+
+/** Tap a shelved shell: load it onto the bench for edit (and delete). */
+function loadShelfShell(id: number): void {
+  const s = state.shells.find((q) => q.id === id);
+  if (s === undefined) return;
+  editingId = id;
+  working = { ...s };
+  undoStack.length = 0;
+  bench.apply(working);
+  ui.sync(working);
+  ui.setDeleteVisible(true);
+  bench.syncShelf(state.shells, editingId);
+}
+
+/** The bench has no toast of its own; the LCD caption doubles as one there. */
+let benchToastTimer = 0;
+function benchToast(msg: string): void {
+  showcap.textContent = msg;
+  showcap.style.display = 'block';
+  window.clearTimeout(benchToastTimer);
+  benchToastTimer = window.setTimeout(() => {
+    showcap.style.display = 'none';
+  }, 2200);
+}
 
 const fieldUi = buildFieldUi({
   onBench: () => setPhase('bench'),
@@ -468,8 +532,14 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   downY = e.clientY;
 });
 renderer.domElement.addEventListener('pointerup', (e) => {
-  if (state.phase !== 'field') return;
   if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return; // orbit drag, not a tap
+  if (state.phase === 'bench') {
+    // tap a shelved shell to load it for edit (and delete)
+    const id = bench.pickShelf(e.clientX, e.clientY, renderer.domElement);
+    if (id !== null) loadShelfShell(id);
+    return;
+  }
+  if (state.phase !== 'field') return;
   const hit = field.raycast(e.clientX, e.clientY, renderer.domElement);
   if (hit === null) return;
   const tool = armed; // alias: narrowing doesn't carry into closures (TS7)
@@ -686,16 +756,7 @@ requestAnimationFrame(frame);
   state,
   spec: () => working,
   set: (patch: Partial<ShellSpec>) => applyWorking(patch),
-  shelve: (name: string) => {
-    // probe helper: shelve without going through the DOM
-    if (state.shells.length >= 12) return;
-    state.shells.push({ ...working, name });
-    working = defaultSpec(state.nextId, working.caliber);
-    state.nextId += 1;
-    bench.apply(working);
-    ui.sync(working);
-    bench.syncShelf(state.shells);
-  },
+  shelve: (name: string) => shelveShell(name),
   bench,
   field,
   fieldUi,
@@ -716,6 +777,7 @@ requestAnimationFrame(frame);
   showShells: () => (show === null ? -1 : show.shellsLaunched()),
   showFrame: () => (show === null ? null : show.frame()),
   showMaxNdc: () => (show === null ? -9 : show.maxStarNdc()),
+  editing: () => editingId,
   showFreeze: (on: boolean) => show?.freeze(on),
   showAlive: () => (show === null ? -1 : show.alive()),
   select: (id: number | null) => {

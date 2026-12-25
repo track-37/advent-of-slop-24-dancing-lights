@@ -26,6 +26,7 @@ export interface UiHooks {
   onClay(on: boolean): void;
   onJar(zone: number, color: string): void;
   onShelve(name: string): void;
+  onDelete(): void;
   onUndo(): void;
   onStrip(): void;
   onField(): void;
@@ -35,6 +36,7 @@ export interface UiHandle {
   root: HTMLElement;
   sync(spec: ShellSpec): void;
   setPhaseLabel(text: string): void;
+  setDeleteVisible(on: boolean): void;
 }
 
 const CSS = `
@@ -114,19 +116,6 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border-radius:50%;bac
 .btn-steel:active{transform:translateY(1px);box-shadow:var(--shadow-press)}
 select{width:100%;min-height:44px;border:1px solid var(--steel-edge);border-radius:8px;background:#dfe3e7;
   color:var(--steel-ink);font:600 12px/1 var(--font-ui);padding:0 8px}
-/* bottom wood tool strip */
-#tools{position:absolute;left:0;right:0;bottom:0;height:76px;display:flex;align-items:center;gap:8px;
-  padding:0 12px;background:var(--tex-wood),var(--tex-noise),var(--grad-wood);
-  border-top:1px solid #241a10;box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 -2px 8px rgba(0,0,0,.4);
-  overflow-x:auto}
-.tile{flex:0 0 auto;width:64px;height:64px;border-radius:10px;border:1px solid var(--steel-edge);
-  background:var(--tex-brush),var(--grad-steel);box-shadow:var(--shadow-raise);display:flex;flex-direction:column;
-  align-items:center;justify-content:center;gap:4px;color:var(--steel-ink);text-shadow:var(--lp-on-light);
-  font:600 9px/1 var(--font-ui);letter-spacing:.06em;text-transform:uppercase;cursor:pointer}
-.tile:hover{filter:brightness(1.06)}
-.tile:active{box-shadow:var(--shadow-press)}
-.tileflash{outline:2px solid #f2dc94;outline-offset:2px}
-.tile .glyph{font-size:20px;line-height:1}
 /* mobile: inspector becomes a bottom sheet above the tool strip */
 @media (max-width:760px){
   /* phones: the badge owns the top corner — nav becomes a floating column under it */
@@ -134,8 +123,7 @@ select{width:100%;min-height:44px;border:1px solid var(--steel-edge);border-radi
     background:transparent;border:none;box-shadow:none;padding:0}
   #toolbar .plate-brass{display:none}
   #toolbar #phase{display:none}
-  #inspector{top:auto;bottom:84px;right:8px;left:8px;width:auto;max-height:44vh;overflow-y:auto}
-  #tools{height:76px}
+  #inspector{top:auto;bottom:8px;right:8px;left:8px;width:auto;max-height:44vh;overflow-y:auto}
 }
 `;
 
@@ -337,53 +325,18 @@ export function buildUi(hooks: UiHooks): UiHandle {
   strip.textContent = 'Strip shell (reset)';
   strip.style.cssText = 'flex:1';
   strip.addEventListener('click', () => hooks.onStrip());
-  btnRow.append(undo, shelve, strip);
+  const del = el<HTMLButtonElement>('button', 'btn-steel');
+  del.type = 'button';
+  del.textContent = 'Delete shell';
+  del.title = 'Remove the shelved shell you are editing (and unseat it anywhere)';
+  del.style.cssText = 'flex:1;display:none;border-color:#8e2a20;color:#7a2018';
+  del.addEventListener('click', () => hooks.onDelete());
+  btnRow.append(undo, shelve, del, strip);
 
   body.append(rCal, rPow, rFuse, rPat, rFin, rZone, rName, rTags, btnRow);
   insp.append(head, body);
 
-  // wood tool strip: every tile is a shortcut to a real control (or an action).
-  // Dead set-dressing that looks clickable is a lie the UI tells.
-  const tools = el('div');
-  tools.id = 'tools';
-  const tiles: Array<[string, string, HTMLElement | null, string]> = [
-    ['SCOOP', '⛏', rPow, 'scoop — weigh the lift powder'],
-    ['SCALE', '⚖', rTags, 'scale — the bench verdict on this shell'],
-    ['SPOOLS', '〰', rFuse, 'spools — cut the delay fuse'],
-    ['STARS', '✦', rPat, 'stars — pick the break pattern'],
-    ['BURST', '💥', rFin, 'burst — bursting charge and clay base'],
-    ['WRAP', '📦', null, 'wrap — wrap and shelve this shell'],
-  ];
-  for (const [label, glyph, target, hint] of tiles) {
-    const t = el('div', 'tile');
-    t.title = hint;
-    t.setAttribute('role', 'button');
-    t.tabIndex = 0;
-    const fire = (): void => {
-      if (target === null) {
-        hooks.onShelve(nameInput.value.trim() || 'SHELL');
-        return;
-      }
-      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      t.classList.add('tileflash');
-      window.setTimeout(() => t.classList.remove('tileflash'), 900);
-    };
-    t.addEventListener('click', fire);
-    t.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        fire();
-      }
-    });
-    const g = el('div', 'glyph');
-    g.textContent = glyph;
-    const s = el('span');
-    s.textContent = label;
-    t.append(g, s);
-    tools.append(t);
-  }
-
-  root.append(toolbar, insp, tools);
+  root.append(toolbar, insp);
   document.body.append(root);
 
   let fuseColor: FuseColor = 'yellow';
@@ -430,6 +383,7 @@ export function buildUi(hooks: UiHooks): UiHandle {
     fuseLcd.textContent = fuseSeconds(spec.fuseColor, spec.fuseFt).toFixed(1) + ' s';
     fuseNote.textContent = FUSE_LABEL[spec.fuseColor];
     patSel.value = spec.pattern;
+    if (nameInput.value !== spec.name) nameInput.value = spec.name;
     chargeOn = spec.burstCharge;
     clayOn = spec.hasClay;
     chargeBtn.setAttribute('aria-pressed', String(chargeOn));
@@ -454,7 +408,11 @@ export function buildUi(hooks: UiHooks): UiHandle {
     phase.textContent = text;
   }
 
-  return { root, sync, setPhaseLabel };
+  function setDeleteVisible(on: boolean): void {
+    del.style.display = on ? '' : 'none';
+  }
+
+  return { root, sync, setPhaseLabel, setDeleteVisible };
 }
 
 // -- field chrome ------------------------------------------------------------------------

@@ -26,8 +26,10 @@ export interface BenchHandle {
   controls: OrbitControls;
   /** Rebuild the cutaway shell + ghost arc for a spec (any change). */
   apply(spec: ShellSpec): void;
-  /** Labeled shells waiting on the ready shelf. */
-  syncShelf(shells: ShellSpec[]): void;
+  /** Labeled shells waiting on the ready shelf; selectedId gets the brass ring. */
+  syncShelf(shells: ShellSpec[], selectedId?: number | null): void;
+  /** Tap a shelved shell (ball or name tag): its id, or null. */
+  pickShelf(cx: number, cy: number, dom: HTMLElement): number | null;
   /** LineMaterial resolution: call on every resize. */
   setResolution(w: number, h: number): void;
   launchPoint: THREE.Vector3;
@@ -291,7 +293,7 @@ export function buildBench(scene: THREE.Scene, dom: HTMLElement): BenchHandle {
   group.add(shelfRoot);
 
   /** Labeled shells waiting on the shelf (the field's inventory). */
-  function syncShelf(shells: ShellSpec[]): void {
+  function syncShelf(shells: ShellSpec[], selectedId: number | null = null): void {
     shelfRoot.clear();
     const shown = shells.slice(-6);
     shown.forEach((s, i) => {
@@ -299,7 +301,18 @@ export function buildBench(scene: THREE.Scene, dom: HTMLElement): BenchHandle {
       const ball = new THREE.Mesh(new THREE.SphereGeometry(R, 20, 14), M.kraft);
       ball.position.set(-0.72 + i * 0.115, 1.295 + R, -0.3);
       ball.castShadow = true;
+      ball.userData.shellId = s.id;
       shelfRoot.add(ball);
+      if (s.id === selectedId) {
+        // brass ring under the shell being edited: selection you can see
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(R * 1.25, R * 0.12, 10, 28),
+          new THREE.MeshStandardMaterial({ color: 0xd9b45e, metalness: 0.9, roughness: 0.25 }),
+        );
+        ring.rotation.x = Math.PI / 2;
+        ring.position.set(ball.position.x, ball.position.y - R * 0.55, ball.position.z);
+        shelfRoot.add(ring);
+      }
       const c = document.createElement('canvas');
       c.width = 256;
       c.height = 64;
@@ -322,6 +335,7 @@ export function buildBench(scene: THREE.Scene, dom: HTMLElement): BenchHandle {
       );
       tag.position.set(ball.position.x, ball.position.y + R + 0.05, ball.position.z + 0.08);
       tag.scale.set(0.11, 0.028, 1);
+      tag.userData.shellId = s.id;
       shelfRoot.add(tag);
     });
   }
@@ -435,11 +449,30 @@ export function buildBench(scene: THREE.Scene, dom: HTMLElement): BenchHandle {
   controls.minPolarAngle = 0.7;
   controls.maxPolarAngle = 1.5;
 
+  const shelfRay = new THREE.Raycaster();
+  function pickShelf(cx: number, cy: number, dom: HTMLElement): number | null {
+    const r = dom.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((cx - r.left) / r.width) * 2 - 1,
+      -((cy - r.top) / r.height) * 2 + 1,
+    );
+    camera.updateMatrixWorld();
+    group.updateMatrixWorld(true);
+    shelfRay.setFromCamera(ndc, camera);
+    const hits = shelfRay.intersectObjects(shelfRoot.children, false);
+    for (const h of hits) {
+      const id = h.object.userData.shellId;
+      if (id !== undefined) return id as number;
+    }
+    return null;
+  }
+
   return {
     group,
     controls,
     apply: (s: ShellSpec) => rebuildShell(s),
     syncShelf,
+    pickShelf,
     setResolution: (w: number, h: number) => {
       (arcLine.material as LineMaterial).resolution.set(w, h);
     },
