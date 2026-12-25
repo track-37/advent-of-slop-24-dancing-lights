@@ -122,7 +122,10 @@ select{width:100%;min-height:44px;border:1px solid var(--steel-edge);border-radi
 .tile{flex:0 0 auto;width:64px;height:64px;border-radius:10px;border:1px solid var(--steel-edge);
   background:var(--tex-brush),var(--grad-steel);box-shadow:var(--shadow-raise);display:flex;flex-direction:column;
   align-items:center;justify-content:center;gap:4px;color:var(--steel-ink);text-shadow:var(--lp-on-light);
-  font:600 9px/1 var(--font-ui);letter-spacing:.06em;text-transform:uppercase;cursor:default}
+  font:600 9px/1 var(--font-ui);letter-spacing:.06em;text-transform:uppercase;cursor:pointer}
+.tile:hover{filter:brightness(1.06)}
+.tile:active{box-shadow:var(--shadow-press)}
+.tileflash{outline:2px solid #f2dc94;outline-offset:2px}
 .tile .glyph{font-size:20px;line-height:1}
 /* mobile: inspector becomes a bottom sheet above the tool strip */
 @media (max-width:760px){
@@ -339,20 +342,39 @@ export function buildUi(hooks: UiHooks): UiHandle {
   body.append(rCal, rPow, rFuse, rPat, rFin, rZone, rName, rTags, btnRow);
   insp.append(head, body);
 
-  // wood tool strip
+  // wood tool strip: every tile is a shortcut to a real control (or an action).
+  // Dead set-dressing that looks clickable is a lie the UI tells.
   const tools = el('div');
   tools.id = 'tools';
-  const glyphs: Array<[string, string]> = [
-    ['SCOOP', '⛏'],
-    ['SCALE', '⚖'],
-    ['SPOOLS', '〰'],
-    ['STARS', '✦'],
-    ['BURST', '💥'],
-    ['WRAP', '📦'],
+  const tiles: Array<[string, string, HTMLElement | null, string]> = [
+    ['SCOOP', '⛏', rPow, 'scoop — weigh the lift powder'],
+    ['SCALE', '⚖', rTags, 'scale — the bench verdict on this shell'],
+    ['SPOOLS', '〰', rFuse, 'spools — cut the delay fuse'],
+    ['STARS', '✦', rPat, 'stars — pick the break pattern'],
+    ['BURST', '💥', rFin, 'burst — bursting charge and clay base'],
+    ['WRAP', '📦', null, 'wrap — wrap and shelve this shell'],
   ];
-  for (const [label, glyph] of glyphs) {
+  for (const [label, glyph, target, hint] of tiles) {
     const t = el('div', 'tile');
-    t.title = label.toLowerCase();
+    t.title = hint;
+    t.setAttribute('role', 'button');
+    t.tabIndex = 0;
+    const fire = (): void => {
+      if (target === null) {
+        hooks.onShelve(nameInput.value.trim() || 'SHELL');
+        return;
+      }
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      t.classList.add('tileflash');
+      window.setTimeout(() => t.classList.remove('tileflash'), 900);
+    };
+    t.addEventListener('click', fire);
+    t.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        fire();
+      }
+    });
     const g = el('div', 'glyph');
     g.textContent = glyph;
     const s = el('span');
